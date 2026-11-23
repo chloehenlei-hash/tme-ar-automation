@@ -27,3 +27,10 @@
 - Translated the full one-page interface, including validation, progress, results, reviews and exports. Unmatched receipts now appear in expandable issue groups that retain their per-receipt reason.
 - Recognized full TME references when the bank memo runs them into preceding text or omits separators. Kept invoice date, uniqueness and amount checks. The recovered 228 credits now show 8 matched, 6 possible matches and 2 AEON receipts needing outlet-level advice.
 - Put optional Payment Advice and its CSV template beside bank upload. Uses exact invoice and DebtorCode allocations and checks that the cash split equals the bank amount before matching. Browser verified that one test receipt was automatically rechecked and split into two outlets after payment advice upload.
+
+## Demo and Collection Advice PDFs
+
+- Defaulted the English site to a sample-only demo with preloaded accounting files, a three-outlet reconciliation, grouped exceptions, ignored receipts and a ready sample XLS export. Live and demo data use separate browser storage.
+- Recognized GrabMart and Touch n Go in bank memo text and put them only in Ignored. This runs before matching and excludes the same entries from review and export. Rechecked the original Public Bank PDF and verified 21 ignored receipts in the historical batch.
+- Added PDF support for the supplied Collection Advice format. Verified the printed total from its 31 lines. The workflow resolves invoice numbers and recorded PO references to DebtorCodes, then requires bank payer/reference and amount evidence. The supplied PDF remains pending against the historical invoices and bank credits.
+- Verified the default demo with zero file inputs, a three-outlet match, ignored payouts and a generated synthetic XLS in the browser. Tested the supplied PDF through the local browser upload and verified the private standalone copy preloads the parsed advice in its live view.

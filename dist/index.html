@@ -10,13 +10,14 @@
   <script defer src="core.js"></script>
   <script defer src="workbook.js"></script>
   <script defer src="inputs.js"></script>
+  <script defer src="demo.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
   <main class="workspace">
     <header class="masthead">
       <div><div class="brand"><span aria-hidden="true">T</span> TME Finance</div><h1>Receipt Reconciliation</h1></div>
-      <button type="button" id="new-batch" data-new-batch class="button secondary" hidden>Start New Batch</button>
+      <div class="actions"><button type="button" data-mode class="button secondary">Open Live Batch</button><button type="button" id="new-batch" data-new-batch class="button secondary" hidden>Start New Batch</button></div>
     </header>
     <div id="notice" role="status" aria-live="polite" hidden></div>
     <div id="screen"></div>

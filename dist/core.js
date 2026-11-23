@@ -4,6 +4,7 @@
   const upper = value => clean(value).toUpperCase();
   const norm = value => upper(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const memoText = value => clean(value).replace(/\bNO:\s*\d{6}(?=[A-Z])/gi,' ');
+  const wraps = value => ` ${norm(value)} `;
   const tmeReferences = value => [...new Set([...clean(value).matchAll(/TME[\s-]*(\d{2})[\s-]*(\d{6})(?![A-Z0-9])/gi)].map(match=>`TME ${match[1]} ${match[2]}`))];
   const codeOf = value => upper(value);
   const invoiceKey = item => [item.currency, item.code, item.kind, upper(item.number)].join('|');
@@ -15,6 +16,20 @@
   const bankDuplicateKey = item => item.balance !== undefined && item.balance !== '' ? bankKey(item) : [item.account, item.date, upper(item.reference) || norm(item.memo), item.amount].join('|');
   const sum = values => values.reduce((total, value) => total + value, 0);
   const isMYR = item => item.currency === 'MYR';
+
+  function ignoredChannel(receipt){
+    const memo=wraps(memoText(receipt.memo));
+    if(/\bGRAB\s*MART\b/.test(memo))return 'GrabMart';
+    if(/\b(?:TOUCH\s*(?:(?:N|AND)\s*)?GO|TNG\s+DIGITAL)\b/.test(memo))return 'Touch ’n Go';
+    return '';
+  }
+
+  function receiptHasReference(receipt,reference){
+    const ref=upper(reference);
+    if(!ref)return false;
+    const bankReference=/\bNO:\s*(\d{6})(?!\d)/i.exec(receipt.memo)?.[1];
+    return upper(receipt.reference)===ref || Boolean(bankReference&&norm(ref)===bankReference) || norm(ref).length>=6&&wraps(memoText(receipt.memo)).includes(wraps(ref));
+  }
 
   function hash(value) {
     let number = 14695981039346656037n;
@@ -86,7 +101,8 @@
     Date:['transactiondate','postingdate','valuedate'], Account:['bankaccount','accountno','bank'],
     Reference:['bankreference','refno','reference no','transactionid'], Description:['transactiondescription','memo','narrative','details','remarks'],
     Credit:['creditamount','deposit','moneyin'], RunningBalance:['balance','runningbalance'],
-    BankReference:['reference','refno','paymentreference'], CashAmount:['cash','paidamount','paymentamount','amount'], Deduction:['creditnoteamount','deductionamount']
+    BankReference:['reference','refno','paymentreference'], CashAmount:['cash','paidamount','paymentamount','amount'], Deduction:['creditnoteamount','deductionamount'],
+    CustomerReference:['customerpono','customerpo','poreference','pono','reference','externalreference']
   };
   const required = {
     debtors:['DebtorCode','DebtorName'], invoices:['InvoiceNo','DebtorCode','Outstanding'], credits:['CreditNoteNo','DebtorCode','Available'],
@@ -96,7 +112,8 @@
 
   function parseTable(kind, matrix) {
     if (!columns[kind] || matrix.length > 40001) throw new Error('Invalid source or too many rows');
-    const find = headers => Object.fromEntries(columns[kind].map(key => {
+    const fields = kind==='invoices'?[...columns[kind],'CustomerReference']:columns[kind];
+    const find = headers => Object.fromEntries(fields.map(key => {
       const names = [key,...(aliases[key] ?? [])].map(headerKey);
       return [key, names.map(name => headers.indexOf(name)).find(index => index >= 0) ?? -1];
     }));
@@ -117,7 +134,8 @@
           const documentType = upper(read('DocumentType')) || 'IN';
           if (!['IN','DN','RI','RD'].includes(documentType)) throw new Error('Document type must be IN or DN');
           const outstanding = cents(need('Outstanding'));
-          out.push({number:need('InvoiceNo'),code:codeOf(need('DebtorCode')),kind:['DN','RD'].includes(documentType)?'DN':'IN',date:read('InvoiceDate') ? isoDate(read('InvoiceDate')) : '',due:read('DueDate') ? isoDate(read('DueDate')) : '',currency:currency(),amount:amount('Amount',outstanding),outstanding});
+          const reference=read('CustomerReference');
+          out.push({number:need('InvoiceNo'),code:codeOf(need('DebtorCode')),kind:['DN','RD'].includes(documentType)?'DN':'IN',date:read('InvoiceDate') ? isoDate(read('InvoiceDate')) : '',due:read('DueDate') ? isoDate(read('DueDate')) : '',currency:currency(),amount:amount('Amount',outstanding),outstanding,...(reference?{reference}:{})});
         }
         if (kind === 'credits') {
           const available = Math.abs(cents(need('Available')));
@@ -154,6 +172,45 @@
     return problems;
   }
 
+  function reviewCollection(report,data){
+    const byDoc=new Map(), byReference=new Map();
+    const index=(list,key,item)=>{
+      if(!key)return;
+      if(!list.has(key))list.set(key,[]);
+      list.get(key).push(item);
+    };
+    for(const invoice of data.invoices){
+      index(byDoc,norm(invoice.number),invoice);
+      index(byReference,norm(invoice.reference),invoice);
+    }
+    const lines=report.lines.map(line=>{
+      const result=(reason,invoice=null)=>({...line,reason,invoice});
+      if(!['IN','DB','DN'].includes(upper(line.type))||line.cash<=0)return result('This document type needs a manual review.');
+      let found=byDoc.get(norm(line.number))??[];
+      if(!found.length&&line.reference){
+        found=byReference.get(norm(line.reference))??[];
+        if(!found.length&&/^TME[\s-]*\d{2}[\s-]*\d{6}$/i.test(clean(line.reference)))found=byDoc.get(norm(line.reference))??[];
+      }
+      if(found.length>1)return result('The reference matches more than one outstanding invoice.');
+      if(!found.length)return result('No invoice number or recorded purchase order reference matches.');
+      const invoice=found[0];
+      if(!isMYR(invoice)||invoice.outstanding<line.cash)return result('The currency or outstanding balance needs review.',invoice);
+      return result('',invoice);
+    });
+    const result=(reason,bank=null,allocations=[])=>({lines,reason,bank,allocations});
+    if(!lines.length||sum(lines.map(line=>line.cash))!==report.total)return result('The advice lines do not add up to the stated total.');
+    if(lines.some(line=>line.reason))return result('Resolve the invoice references before confirming a bank receipt.');
+    const payer=norm(report.company).replace(/\b(?:SDN BHD|SENDIRIAN BERHAD|BERHAD|BHD|LTD|LIMITED)\b$/,'').trim();
+    const dated=data.bank.filter(receipt=>!ignoredChannel(receipt)&&lines.every(line=>!line.invoice.date||line.invoice.date<=receipt.date));
+    const payerReceipts=dated.filter(receipt=>report.bankReference?receiptHasReference(receipt,report.bankReference):payer.length>=6&&wraps(memoText(receipt.memo)).includes(` ${payer} `));
+    const exact=payerReceipts.filter(receipt=>receipt.amount===report.total);
+    if(exact.length>1)return result('More than one bank receipt has the same payer and total. Confirm the bank reference.');
+    if(!exact.length)return result(payerReceipts.length?'The payer has receipts, but none match the advice total.':'No bank receipt with a verified payer or payment reference was found.');
+    const allocations=lines.map(line=>({key:invoiceKey(line.invoice),cash:line.cash,deduction:0,credit:''}));
+    const issue=approvalIssue({bank:exact[0]},allocations,data,[]);
+    return issue?result(issue):result('',exact[0],allocations);
+  }
+
   function matches(data) {
     const invoices = data.invoices.filter(item => item.outstanding > 0 && isMYR(item));
     const exactIndex = new Map();
@@ -167,21 +224,33 @@
     for (const row of data.bank) { const key = bankDuplicateKey(row); bankCounts.set(key, (bankCounts.get(key) ?? 0) + 1); }
     const adviceGroups = new Map();
     for (const row of data.advice) { const key = upper(row.reference); if (!adviceGroups.has(key)) adviceGroups.set(key,[]); adviceGroups.get(key).push(row); }
-    const wraps = value => ` ${norm(value)} `;
-    const adviceFits = (row, ref) => {
-      const bankReference=/\bNO:\s*(\d{6})(?!\d)/i.exec(row.memo)?.[1];
-      return upper(row.reference)===ref || Boolean(bankReference && norm(ref)===bankReference) || norm(ref).length>=6 && wraps(memoText(row.memo)).includes(wraps(ref));
-    };
     const covered = new Map();
     for (const row of data.bank) for (const key of adviceGroups.keys()) {
-      if (adviceFits(row,key)) covered.set(key,(covered.get(key) ?? 0)+1);
+      if (receiptHasReference(row,key)) covered.set(key,(covered.get(key) ?? 0)+1);
+    }
+    const collections=new Map();
+    for(const doc of data.collections??[]){
+      const check=reviewCollection(doc,data);
+      if(!check.bank)continue;
+      const key=bankKey(check.bank);
+      if(!collections.has(key))collections.set(key,[]);
+      collections.get(key).push(check.allocations);
     }
     const allocation = (item, cash) => ({key:invoiceKey(item),cash,deduction:0,credit:''});
     return data.bank.map(row => {
       const key = bankKey(row), memo = wraps(memoText(row.memo));
       const result = (category, reason, allocations=[]) => ({key,bank:row,category,reason,allocations});
+      const channel=ignoredChannel(row);
+      if(channel)return result('ignored',`${channel} payout skipped.`);
       if (bankCounts.get(bankDuplicateKey(row)) > 1) return result('duplicate','Same receipt appears more than once. Verify each reference against the bank.');
-      const advice = [...adviceGroups.entries()].filter(([ref]) => adviceFits(row,ref));
+      const advice = [...adviceGroups.entries()].filter(([ref]) => receiptHasReference(row,ref));
+      const documents=collections.get(key)??[];
+      if(documents.length){
+        if(documents.length+advice.length>1)return result('advice-reference','More than one payment advice applies to this receipt. Review the source documents.');
+        const allocations=documents[0];
+        const codes=new Set(allocations.map(line=>line.key.split('|')[1]));
+        return result(codes.size>1?'group':'matched','Collection Advice invoices and bank receipt reconcile.',allocations);
+      }
       if (advice.length) {
         if (advice.length > 1 || covered.get(advice[0][0]) !== 1) return result('advice-reference','The payment advice reference matches more than one record.');
         const lines = advice[0][1], adjusted = [];
@@ -200,7 +269,7 @@
         const codes = new Set(adjusted.map(line => line.key.split('|')[1]));
         return result(codes.size>1?'group':adjusted.some(line=>line.deduction)?'deduction':'matched','Payment advice and bank credit reconcile.',adjusted);
       }
-      if (/\b(GPAY NETWORK|TOUCH N GO|TNG DIGITAL)\b/.test(memo)) return result('non-ar','Payment gateway or wallet receipt. Review separately.');
+      if (/\bGPAY NETWORK\b/.test(memo)) return result('non-ar','Payment gateway receipt. Review separately.');
       const standardRefs=tmeReferences(row.memo);
       const missingRefs=standardRefs.filter(ref=>!exactIndex.has(ref));
       const standardSet=new Set(standardRefs);
@@ -226,6 +295,7 @@
   }
 
   function approvalIssue(result, chosen, data, accepted) {
+    if (ignoredChannel(result.bank)) return 'This payment channel is ignored.';
     if (result.category==='duplicate') return 'Resolve the duplicate bank receipt first.';
     if (!chosen.length) return 'Enter at least one invoice allocation.';
     if (chosen.some(a=>!Number.isSafeInteger(a.cash) || !Number.isSafeInteger(a.deduction) || a.cash < 0 || a.deduction < 0 || !a.cash && !a.deduction)) return 'Each allocation needs a positive cash or credit amount.';
@@ -248,7 +318,7 @@
     return '"'+text.replaceAll('"','""')+'"';
   }).join(',')).join('\r\n');
 
-  const api = {clean,cents,isoDate,invoiceKey,bankKey,bankDuplicateKey,columns,readDelimited,parseTable,validate,matches,approvalIssue,csv,hash,sum};
+  const api = {clean,cents,isoDate,invoiceKey,bankKey,bankDuplicateKey,columns,readDelimited,parseTable,validate,matches,reviewCollection,approvalIssue,csv,hash,sum};
   if (typeof module !== 'undefined') module.exports=api;
   root.TMECore=api;
 })(globalThis);
