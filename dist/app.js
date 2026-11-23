@@ -1,6 +1,10 @@
 (function () {
   'use strict';
   const C=window.TMECore, W=window.TMEWorkbook, I=window.TMEInputs, demo=window.TMEDemo;
+  const sheetStorageKey='tme-ar-finance-sheet-url';
+  const sheetsLanding='https://docs.google.com/spreadsheets/u/0/';
+  let financeSheet='';
+  try{financeSheet=normalizeSheetUrl(localStorage.getItem(sheetStorageKey));}catch{}
   let mode=window.location.hash==='#live'?'live':'demo';
   const isDemo=()=>mode==='demo';
   const storageKey=()=>isDemo()?'tme-ar-demo-v1':'tme-ar-workspace-v1';
@@ -27,6 +31,27 @@
   const displayDate=date=>date ? date.split('-').reverse().join('/') : '—';
   const stamp=()=>new Date().toISOString();
   const prettyStamp=value=>value ? new Intl.DateTimeFormat('en-MY',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kuala_Lumpur'}).format(new Date(value)) : '—';
+
+  function normalizeSheetUrl(input){
+    if(!input)return '';
+    let url;
+    try{url=new URL(input);}catch{return '';}
+    if(url.origin!=='https://docs.google.com'||url.username||url.password)return '';
+    const sheet=/^\/spreadsheets\/d\/([A-Za-z0-9_-]+)(?:\/(?:edit|view))?\/?$/.exec(url.pathname);
+    return sheet?`${url.origin}/spreadsheets/d/${sheet[1]}/edit`:'';
+  }
+
+  function configureFinanceSheet(){
+    const entered=window.prompt('Enter the private Google Sheets link for this browser.',financeSheet);
+    if(entered===null)return;
+    const url=normalizeSheetUrl(entered.trim());
+    if(entered.trim()&&!url)throw new Error('Enter a valid Google Sheets document link.');
+    if(url)localStorage.setItem(sheetStorageKey,url);
+    else localStorage.removeItem(sheetStorageKey);
+    financeSheet=url;
+    render();
+    notify(url?'Finance sheet link saved for this browser.':'Finance sheet link cleared.');
+  }
 
   function loadWorkspace(){
     const initial=isDemo()?demo.create():bootstrap||current();
@@ -123,7 +148,7 @@
       </div></section>
       ${renderCollections()}
       <div id="results">${completed&&state.checked&&busy!=='bank'?renderResults():''}</div>
-      ${isDemo()?`<section class="panel" aria-labelledby="demo-export-title"><div class="panel-head"><h2 id="demo-export-title">AutoCount test export</h2></div><div class="panel-body"><p class="muted">One sample receipt is pre-approved so you can try exporting.</p>${renderExports()}</div></section>`:`<details id="advanced" class="advanced" ${extrasOpen?'open':''}><summary>Backups and finance tools</summary><div class="actions"><a href="https://docs.google.com/spreadsheets/u/0/" target="_blank" rel="noopener">Open Google Sheets</a><button type="button" id="backup" class="button secondary small">Download Backup</button><label class="file"><span class="button secondary small">Restore Backup</span><input type="file" id="restore" aria-label="Restore backup" accept=".json,application/json" ${busy?'disabled':''}></label></div>${renderExports()}</details>`}`;
+      ${isDemo()?`<section class="panel" aria-labelledby="demo-export-title"><div class="panel-head"><h2 id="demo-export-title">AutoCount test export</h2></div><div class="panel-body"><p class="muted">One sample receipt is pre-approved so you can try exporting.</p>${renderExports()}</div></section>`:`<details id="advanced" class="advanced" ${extrasOpen?'open':''}><summary>Backups and finance tools</summary><div class="actions"><a href="${escape(financeSheet||sheetsLanding)}" target="_blank" rel="noopener noreferrer">${financeSheet?'Open Finance Sheet':'Open Google Sheets'}</a><button type="button" class="text-button" data-sheet-link>Set Finance Sheet Link</button><button type="button" id="backup" class="button secondary small">Download Backup</button><label class="file"><span class="button secondary small">Restore Backup</span><input type="file" id="restore" aria-label="Restore backup" accept=".json,application/json" ${busy?'disabled':''}></label></div>${renderExports()}</details>`}`;
     if(persistError)notify(persistError,true);
   }
 
@@ -424,6 +449,7 @@
     const handleReceiptError=error=>{const note=$('#receipt-notice');note.textContent=error.message;note.hidden=false;};
     try{
       if(data.mode!==undefined){showWorkspace(isDemo()?'live':'demo');return;}
+      if(data.sheetLink!==undefined&&!isDemo()){configureFinanceSheet();return;}
       if(data.result){resultView=data.result;$('#results').innerHTML=renderResults();$('#results').querySelector(`[data-result="${resultView}"]`).focus();return;}
       if(data.runExisting!==undefined){checkBank().catch(error=>notify(error.message,true));return;}
       if(data.adviceTemplate!==undefined){download('TME-Payment-Advice-Template.csv',C.csv([C.columns.advice]),'text/csv');return;}

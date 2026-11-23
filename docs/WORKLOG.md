@@ -34,3 +34,11 @@
 - Recognized GrabMart and Touch n Go in bank memo text and put them only in Ignored. This runs before matching and excludes the same entries from review and export. Rechecked the original Public Bank PDF and verified 21 ignored receipts in the historical batch.
 - Added PDF support for the supplied Collection Advice format. Verified the printed total from its 31 lines. The workflow resolves invoice numbers and recorded PO references to DebtorCodes, then requires bank payer/reference and amount evidence. The supplied PDF remains pending against the historical invoices and bank credits.
 - Verified the default demo with zero file inputs, a three-outlet match, ignored payouts and a generated synthetic XLS in the browser. Tested the supplied PDF through the local browser upload and verified the private standalone copy preloads the parsed advice in its live view.
+
+## Development migration
+
+- Saved a private iMac backup of the workspace, original Git objects, available source reports and accessible conversation prose. The original checkout remains on its original commit.
+- Replayed the six original revisions in a separate checkout. Removed direct private spreadsheet links and live Sites locators from the new history. The finance sheet link can be set locally in the browser. Kept the baseline and original-to-migrated commit map in the offline backup.
+- Added `PROJECT_HANDOVER.md`, `AGENTS.md`, `.gitignore`, a dependency-free static preview server and a synthetic regression suite. Preserved and adapted the optional desktop extraction tools under `tools/local/`.
+- Verified `node --test` with Node.js 24. All eight checks passed. They cover static assets, the three-outlet sample, invoice/bank checks, skipped payment channels, supported PDF shapes and the test XLS container.
+- The target repository is Private under `dshrui`. At preparation time the GitHub connector had no repository creation operation and the target repository was absent. Codex Cloud listed a runnable default environment with no repositories attached. Production Sites and finance services are outside this migration.
