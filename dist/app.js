@@ -2,8 +2,9 @@
   'use strict';
   const C=window.TMECore, W=window.TMEWorkbook, I=window.TMEInputs;
   const storageKey='tme-ar-workspace-v1';
-  const sheets=['debtors','invoices','credits','bank','advice'];
-  const required=sheets.slice(0,3);
+  const required=['debtors','invoices'];
+  const accountingSources=[...required,'credits'];
+  const sheets=[...accountingSources,'bank','advice'];
   const sourceLabels={debtors:'Debtor List',invoices:'Outstanding Invoice',credits:'Credit Note',bank:'银行流水',advice:'Payment Advice'};
   const statuses={matched:['发票已匹配','good'],suggested:['待确认客户','info'],partial:['部分付款','warn'],multiple:['多张发票','info'],group:['集团付款','info'],deduction:['Credit Note 扣款','warn'],advice:['待付款明细','warn'],ambiguous:['有疑问','warn'],duplicate:['疑似重复','bad'],'invoice-missing':['找不到发票','warn'],'non-ar':['支付平台收款','info'],unmatched:['未匹配','bad'],approved:['财务已确认','good'],excluded:['已排除','']};
   const current=()=>({format:1,debtors:[],invoices:[],credits:[],bank:[],advice:[],reviews:{},batches:[],source:'',uploads:{},checked:false});
@@ -85,13 +86,14 @@
     const newButton=$('#new-batch');
     newButton.hidden=!hasArchive;
     newButton.disabled=Boolean(busy);
-    $('#screen').innerHTML=`<section class="panel" aria-labelledby="source-title"><div class="panel-head"><span class="step" aria-hidden="true">1</span><h2 id="source-title">上传账务资料</h2><span class="counter">${count} / 3 已上传</span></div><div class="panel-body">
-      <div class="source-line">${required.map(kind=>{
+    $('#screen').innerHTML=`<section class="panel" aria-labelledby="source-title"><div class="panel-head"><span class="step" aria-hidden="true">1</span><h2 id="source-title">上传账务资料</h2><span class="counter">${count} / ${required.length} 必填资料已上传</span></div><div class="panel-body">
+      <div class="source-line">${accountingSources.map(kind=>{
         const loaded=state.uploads[kind];
-        return `<div class="source ${loaded?'done':''}"><h3 class="source-name">${sourceLabels[kind]}</h3><div class="source-status ${loaded?'good':''}" ${loaded?`title="${escape(loaded)}"`:''}>${loaded?`✓ 已上传 · ${state[kind].length.toLocaleString('en-MY')} 条`:busy===kind?'读取中…':'等待上传'}</div><div class="actions">${fileButton(kind,loaded?'更换':'上传',Boolean(busy)||Boolean(loaded&&reviewLocked()))}${kind==='credits'&&!loaded?'<button class="quiet" type="button" data-template="credits">下载空表</button>':''}</div></div>`;
-      }).join('')}</div><p class="usage-note">没有 Credit Note 时，可上传只有表头的空表。</p></div></section>
+        const optional=kind==='credits';
+        return `<div class="source ${loaded?'done':''}"><h3 class="source-name">${sourceLabels[kind]}${optional?'（可选）':''}</h3><div class="source-status ${loaded?'good':''}" ${loaded?`title="${escape(loaded)}"`:''}>${loaded?`✓ 已上传 · ${state[kind].length.toLocaleString('en-MY')} 条`:busy===kind?'读取中…':optional?'可跳过':'等待上传'}</div><div class="actions">${fileButton(kind,loaded?'更换':'上传',Boolean(busy)||Boolean(loaded&&reviewLocked()))}</div></div>`;
+      }).join('')}</div></div></section>
       <section class="panel" aria-labelledby="bank-title"><div class="panel-head"><span class="step" aria-hidden="true">2</span><h2 id="bank-title">上传 Bank Statement</h2>${completed?'<span class="counter">✓ 检查完成</span>':''}</div><div class="panel-body">
-        ${unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'重新上传':'上传银行流水',Boolean(busy)||reviewLocked(),true)}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>检查已载入的 ${state.bank.length} 笔流水</button>`:''}<span class="formats">Public Bank PDF、Excel 或 CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','上传银行流水',true,true)}<p class="bank-wait">${count===3?'账务资料需要修正后才能继续。':'请先上传上面的三个文件。'}</p></div>`}
+        ${unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'重新上传':'上传银行流水',Boolean(busy)||reviewLocked(),true)}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>检查已载入的 ${state.bank.length} 笔流水</button>`:''}<span class="formats">Public Bank PDF、Excel 或 CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','上传银行流水',true,true)}<p class="bank-wait">${count===required.length?'账务资料需要修正后才能继续。':'请先上传 Debtor List 和 Outstanding Invoice。'}</p></div>`}
         <div id="progress" class="progress" ${busy==='bank'||completed?'':'hidden'}><div class="progress-label"><span id="progress-label">${escape(progressLabel||'检查完成')}</span><span id="progress-value">${completed&&busy!=='bank'?100:progress}%</span></div><div class="track" role="progressbar" aria-label="检查进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${completed&&busy!=='bank'?100:progress}"><div id="progress-bar" class="bar" style="width:${completed&&busy!=='bank'?100:progress}%"></div></div></div>
       </div></section>
       <div id="results">${completed&&state.checked&&busy!=='bank'?renderResults():''}</div>
@@ -266,7 +268,7 @@
 
   async function checkBank(file){
     if(busy)return;
-    if(!ready())throw new Error('请先上传并核对三个账务文件。');
+    if(!ready())throw new Error('请先上传并核对 Debtor List 和 Outstanding Invoice。');
     if(file&&reviewLocked())throw new Error('此批已有审核记录。请选择「开始新一批」后再上传。');
     const wasComplete=completed;
     busy='bank';completed=false;progress=0;progressLabel='准备检查…';
@@ -337,7 +339,6 @@
         download(`TME-workspace-${stamp().slice(0,10)}.json`,JSON.stringify(state),'application/json');
         save({...current(),batches:state.batches});completed=false;progressLabel='';extrasOpen=false;$('#advanced').open=false;notify('');render();return;
       }
-      if(data.template){download(`${sourceLabels[data.template]}-headers.csv`,C.csv([C.columns[data.template]]),'text/csv');return;}
       if(data.reviewCsv!==undefined){reviewCsv();return;}
       if(data.batchCsv!==undefined){download('TME-Export-Log.csv',C.csv([['BatchId','CreatedAt','TransactionCount','Amount','Status','ImportedAt'],...state.batches.map(batch=>[batch.id,batch.at,batch.keys.length,batch.total/100,'Test',''])]),'text/csv');return;}
       if(data.batch){const batch=state.batches.find(item=>item.id===data.batch);download(`${batch.id}.xls`,W.makeXls(batch.rows),'application/vnd.ms-excel');}

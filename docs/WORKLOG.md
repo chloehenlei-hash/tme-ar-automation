@@ -16,3 +16,8 @@
 - Preserved browser backups, review actions and test exports under the same page. Added native browser readers for the supplied AutoCount GZ reports and text-based Public Bank PDF. Excel and CSV remain supported.
 - The PDF footer identifies the source as Public Bank. Read back 228 transactions and compared every date, amount, running balance and prior memo fingerprint with the original extraction. The report balances reconcile. Migrated the old browser keys while preserving associated reviews and batch keys.
 - Browser tested from an empty batch using both original AutoCount reports, an empty Credit Note CSV and the original PDF. Confirmed the upload lock, three check marks, progress to 100%, 228 result rows and individual exception reasons.
+
+## Optional Credit Note
+
+- Only Debtor List and Outstanding Invoice are required to unlock bank upload. Credit Note retains its usual parsing and validation when supplied. The workspace reuses existing source uploads and review storage.
+- Browser verified that both preloaded reports unlock bank upload while Credit Note is blank, and that the saved statement still reaches 100% and shows 228 results.
