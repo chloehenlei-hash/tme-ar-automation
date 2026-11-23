@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="TME accounts receivable reconciliation workspace">
+  <title>TME AR Workspace</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="core.js"></script>
+  <script defer src="workbook.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brandmark" aria-hidden="true">T</span><div><strong>TME Finance</strong><span>AR Workspace</span></div></div>
+      <nav aria-label="Workspace views">
+        <button type="button" data-view="review"><span aria-hidden="true">▤</span> Payment review</button>
+        <button type="button" data-view="sources"><span aria-hidden="true">⊞</span> Data sources</button>
+        <button type="button" data-view="exports"><span aria-hidden="true">▱</span> Export batches</button>
+      </nav>
+      <div class="sidefoot"><a class="sheets-link" href="https://docs.google.com/spreadsheets/u/0/" target="_blank" rel="noopener">Open finance Google Sheet</a><span>Reviews saved on this browser</span></div>
+    </aside>
+    <main>
+      <header class="topbar"><span>TME / Accounts Receivable</span><button type="button" id="backup" class="button secondary small">Save workspace backup</button></header>
+      <div id="notice" role="status" aria-live="polite" hidden></div>
+      <div id="screen"></div>
+    </main>
+  </div>
+  <dialog id="receipt-dialog" aria-labelledby="receipt-title"><form id="receipt-form"></form></dialog>
+</body>
+</html>
