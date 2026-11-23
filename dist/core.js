@@ -3,6 +3,7 @@
   const clean = value => String(value ?? '').trim();
   const upper = value => clean(value).toUpperCase();
   const norm = value => upper(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const memoText = value => clean(value).replace(/\bNO:\s*\d{6}(?=[A-Z])/gi,' ');
   const codeOf = value => upper(value);
   const invoiceKey = item => [item.currency, item.code, item.kind, upper(item.number)].join('|');
   const bankKey = item => {
@@ -172,7 +173,7 @@
     }
     const allocation = (item, cash) => ({key:invoiceKey(item),cash,deduction:0,credit:''});
     return data.bank.map(row => {
-      const key = bankKey(row), memo = wraps(row.memo);
+      const key = bankKey(row), memo = wraps(memoText(row.memo));
       const result = (category, reason, allocations=[]) => ({key,bank:row,category,reason,allocations});
       if (bankCounts.get(bankDuplicateKey(row)) > 1) return result('duplicate','Same receipt appears more than once. Verify each reference against the bank.');
       const advice = [...adviceGroups.entries()].filter(([ref]) => upper(row.reference) === ref || norm(ref).length >= 6 && memo.includes(wraps(ref)));
@@ -206,6 +207,7 @@
       const named = names.filter(([name]) => memo.includes(` ${name} `));
       const namedMatches = invoices.filter(item=>item.outstanding===row.amount && (!item.date || item.date<=row.date) && named.some(([,debtor])=>debtor.code===item.code));
       if (namedMatches.length===1) return result('suggested','Debtor name and amount agree. Verify the payer and invoice.',[allocation(namedMatches[0],row.amount)]);
+      if (/TME\s*[- ]?\s*\d{2}\s*[- ]?\s*\d{6}(?!\d)/i.test(row.memo)) return result('invoice-missing','The bank memo includes a TME invoice-style reference with no matching MYR open item.');
       if (named.length || /\bAEON\b/.test(memo)) return result('advice','Payer found. Use payment advice or assign the correct invoices.');
       return result('unmatched','No reliable invoice or debtor reference was found.');
     });

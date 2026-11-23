@@ -4,7 +4,7 @@
   const storageKey='tme-ar-workspace-v1';
   const sheets=['debtors','invoices','credits','bank','advice'];
   const sourceLabels={debtors:'Debtor List',invoices:'Outstanding Invoice',credits:'Credit Note',bank:'Bank credits',advice:'Payment Advice'};
-  const statuses={matched:['Matched','good'],suggested:['Name + amount','info'],partial:['Partial payment','warn'],multiple:['Multiple invoices','info'],group:['Group payment','info'],deduction:['Credit deduction','warn'],advice:['Needs payment advice','warn'],ambiguous:['Ambiguous','warn'],duplicate:['Possible duplicate','bad'],'non-ar':['Gateway / wallet','info'],unmatched:['Unmatched','bad'],approved:['Approved','good'],excluded:['Excluded',''],test:['Test batch','info']};
+  const statuses={matched:['Matched','good'],suggested:['Name + amount','info'],partial:['Partial payment','warn'],multiple:['Multiple invoices','info'],group:['Group payment','info'],deduction:['Credit deduction','warn'],advice:['Needs payment advice','warn'],ambiguous:['Ambiguous','warn'],duplicate:['Possible duplicate','bad'],'invoice-missing':['Invoice not found','warn'],'non-ar':['Gateway / wallet','info'],unmatched:['Unmatched','bad'],approved:['Approved','good'],excluded:['Excluded',''],test:['Test batch','info']};
   const current=()=>({format:1,debtors:[],invoices:[],credits:[],bank:[],advice:[],reviews:{},batches:[],source:'',reviewed:{}});
   const read=()=>{try{return localStorage.getItem(storageKey);}catch{return null;}};
   let stored = read();
@@ -131,7 +131,7 @@
     const parked=accepted.map(review=>[results.find(item=>item.key===review.key),review]).filter(([item,review])=>item&&blockers(item,review));
     return `<div class="pagehead"><div><h1>Export batches</h1><p>Prepare a review record or an AutoCount test workbook.</p></div><button class="button secondary" data-review-csv>Download review CSV</button></div>
       <section class="panel"><div class="panelbody"><h2>AutoCount test workbook</h2><p class="muted">Uses the original AR Payment column order. Use a test company to verify the payment method, receipt numbering and knock-off. Production import is pending verification.</p><form class="export-form" id="export-form"><label class="field">PaymentMethod code<input name="method" maxlength="20" placeholder="Exact code from AutoCount" required ${ready.length?'':'disabled'}></label><button class="button primary" ${ready.length?'':'disabled'}>Create test XLS (${ready.length})</button></form>${parked.length?`<p class="muted">${parked.length} approved receipts are in an existing batch or require manual export checks.</p>`:''}</div></section>
-      <section class="panel"><div class="panelhead"><h2>Batch history</h2></div>${state.batches.length?`<div class="table-scroll"><table class="ledger"><thead><tr><th>Batch</th><th>Created (MYT)</th><th>Receipts</th><th class="money">Total</th><th>Workbook</th></tr></thead><tbody>${state.batches.map(batch=>`<tr><td>${escape(batch.id)}</td><td>${prettyStamp(batch.at)}</td><td>${batch.keys.length}</td><td class="money">${money(batch.total)}</td><td><button class="button secondary small" data-batch="${escape(batch.id)}">Download again</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">No test batches yet.</div>'}</section>`;
+      <section class="panel"><div class="panelhead"><h2>Batch history</h2>${state.batches.length?'<button class="button secondary small" data-batch-csv>Download export log CSV</button>':''}</div>${state.batches.length?`<div class="table-scroll"><table class="ledger"><thead><tr><th>Batch</th><th>Created (MYT)</th><th>Receipts</th><th class="money">Total</th><th>Workbook</th></tr></thead><tbody>${state.batches.map(batch=>`<tr><td>${escape(batch.id)}</td><td>${prettyStamp(batch.at)}</td><td>${batch.keys.length}</td><td class="money">${money(batch.total)}</td><td><button class="button secondary small" data-batch="${escape(batch.id)}">Download again</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">No test batches yet.</div>'}</section>`;
   }
 
   function openReceipt(key){
@@ -229,12 +229,12 @@
   }
 
   function reviewCsv(){
-    const headings=['TransactionId','Date','BankReference','DebtorCode','DocumentNo','CashApplied','CreditNote','Status','ReviewedAt','Reason'];
+    const headings=['TransactionId','Date','BankReference','DebtorCode','DocumentNo','CashApplied','CreditNote','Status','ReviewedAt','Reason','CreditDeduction'];
     const data=results.flatMap(item=>{
       const review=state.reviews[item.key];
       if(!review)return [];
       const lines=review.allocations.length?review.allocations:[{}];
-      return lines.map(line=>[item.key,item.bank.date,item.bank.reference??'',line.key?.split('|')[1],line.key?.split('|')[3],line.cash!==undefined?line.cash/100:'',line.credit,review.status,review.at,review.reason]);
+      return lines.map(line=>[item.key,item.bank.date,item.bank.reference??'',line.key?.split('|')[1],line.key?.split('|')[3],line.cash!==undefined?line.cash/100:'',line.credit,review.status,review.at,review.reason,line.deduction!==undefined?line.deduction/100:'']);
     });
     if(!data.length)throw new Error('Review a receipt before exporting a review record.');
     download('TME-Matching-Review.csv',C.csv([headings,...data]),'text/csv');
@@ -284,6 +284,7 @@
       }
       if(data.template){download(`${sourceLabels[data.template]}-headers.csv`,C.csv([C.columns[data.template]]),'text/csv');return;}
       if(data.reviewCsv!==undefined){reviewCsv();return;}
+      if(data.batchCsv!==undefined){download('TME-Export-Log.csv',C.csv([['BatchId','CreatedAt','TransactionCount','Amount','Status','ImportedAt'],...state.batches.map(batch=>[batch.id,batch.at,batch.keys.length,batch.total/100,'Test',''])]),'text/csv');return;}
       if(data.batch){const batch=state.batches.find(item=>item.id===data.batch);download(`${batch.id}.xls`,W.makeXls(batch.rows),'application/vnd.ms-excel');}
     }catch(error){if(active&&$('#receipt-dialog').open)handleReceiptError(error);else notify(error.message,true);}
   });
