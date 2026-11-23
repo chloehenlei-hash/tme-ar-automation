@@ -5,4 +5,14 @@
 - The original template groups master data, payment detail and knock-off on one `AR Payment` worksheet. Export uses that column order. Cross-debtor and credit-note export remain held for AutoCount verification.
 - The existing Sheets workbook holds the imported source records. This release uses browser storage for decisions and supports review CSV and workspace backup. Hosted Google Sheets connector eligibility is not exposed in the current Sites tool set.
 - The matching engine is deterministic. Invoices need a matching code, positive outstanding balance and eligible document date. Approval verifies allocated cash, outstanding balance and credit balances.
-- Verify syntax, source-to-Sheets row counts, package and private Site deployment. Validate the first generated test workbook in an AutoCount test company before enabling production import. Push code to the requested GitHub account when repository access is available.
+- Recovered 893 complete debtor rows, 4,047 open invoices, 25 debit notes and 228 statement credits. Six debtor rows lacked a matching name in the report extraction. All open-item debtor codes joined to the loaded master. No credit-note or payment-advice source records were recovered.
+- Verified source-to-Sheets end rows, statement opening-to-closing reconciliation, Node validation and the browser workflow using a synthetic receipt. The browser generated one test batch, disabled repeat export and kept its re-download action available. AutoCount import has not been tested.
+- Site published privately at `[existing private Site]` from commit `88424ba2a2f785b223b40803fb2056a80a98db02`. A preloaded local HTML and a code-only ZIP are in the task outputs.
+- Next steps are to obtain the remaining source files and validate payment method, receipt numbering, knock-off and cross-debtor handling in an AutoCount test company. The connected GitHub reader found `dshrui`, but repository creation needs that account's authenticated write session. The local GitHub CLI is signed in to a different account.
+
+## Single-page revision
+
+- Replaced the dashboard with a single Chinese-language flow. Debtor List, Outstanding Invoice and Credit Note each receive a check mark after validation. The third valid file unlocks the bank upload. The progress bar advances during reading and matching, and results display matched receipts and one reason per unmatched receipt.
+- Preserved browser backups, review actions and test exports under the same page. Added native browser readers for the supplied AutoCount GZ reports and text-based Public Bank PDF. Excel and CSV remain supported.
+- The PDF footer identifies the source as Public Bank. Read back 228 transactions and compared every date, amount, running balance and prior memo fingerprint with the original extraction. The report balances reconcile. Migrated the old browser keys while preserving associated reviews and batch keys.
+- Browser tested from an empty batch using both original AutoCount reports, an empty Credit Note CSV and the original PDF. Confirmed the upload lock, three check marks, progress to 100%, 228 result rows and individual exception reasons.

@@ -1,19 +1,19 @@
 (function () {
   'use strict';
-  const C=window.TMECore, W=window.TMEWorkbook;
+  const C=window.TMECore, W=window.TMEWorkbook, I=window.TMEInputs;
   const storageKey='tme-ar-workspace-v1';
   const sheets=['debtors','invoices','credits','bank','advice'];
-  const sourceLabels={debtors:'Debtor List',invoices:'Outstanding Invoice',credits:'Credit Note',bank:'Bank credits',advice:'Payment Advice'};
-  const statuses={matched:['Matched','good'],suggested:['Name + amount','info'],partial:['Partial payment','warn'],multiple:['Multiple invoices','info'],group:['Group payment','info'],deduction:['Credit deduction','warn'],advice:['Needs payment advice','warn'],ambiguous:['Ambiguous','warn'],duplicate:['Possible duplicate','bad'],'invoice-missing':['Invoice not found','warn'],'non-ar':['Gateway / wallet','info'],unmatched:['Unmatched','bad'],approved:['Approved','good'],excluded:['Excluded',''],test:['Test batch','info']};
-  const current=()=>({format:1,debtors:[],invoices:[],credits:[],bank:[],advice:[],reviews:{},batches:[],source:'',reviewed:{}});
+  const required=sheets.slice(0,3);
+  const sourceLabels={debtors:'Debtor List',invoices:'Outstanding Invoice',credits:'Credit Note',bank:'银行流水',advice:'Payment Advice'};
+  const statuses={matched:['发票已匹配','good'],suggested:['待确认客户','info'],partial:['部分付款','warn'],multiple:['多张发票','info'],group:['集团付款','info'],deduction:['Credit Note 扣款','warn'],advice:['待付款明细','warn'],ambiguous:['有疑问','warn'],duplicate:['疑似重复','bad'],'invoice-missing':['找不到发票','warn'],'non-ar':['支付平台收款','info'],unmatched:['未匹配','bad'],approved:['财务已确认','good'],excluded:['已排除','']};
+  const current=()=>({format:1,debtors:[],invoices:[],credits:[],bank:[],advice:[],reviews:{},batches:[],source:'',uploads:{},checked:false});
   const read=()=>{try{return localStorage.getItem(storageKey);}catch{return null;}};
   let stored = read();
   let state, bootstrap;
   try{bootstrap=JSON.parse(document.getElementById('private-data')?.textContent||'null');state=stored?decode(JSON.parse(stored)):decode(bootstrap||current());}
   catch{state=current();}
-  let results=[], accepted=[], screen='review', query='', filter='all', page=0, active=null, working=[], currentBatch='', persistError='';
-  let reviewFilter='all';
-  const pageSize=25;
+  let results=[], accepted=[], resultView='success', active=null, working=[], currentBatch='', persistError='';
+  let busy='', progress=0, progressLabel='', completed=Boolean(state.checked), extrasOpen=false;
   const $=selector=>document.querySelector(selector);
   const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const currency=new Intl.NumberFormat('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -25,10 +25,23 @@
 
   function decode(input) {
     if(input?.format!==1 || !sheets.every(kind=>Array.isArray(input[kind]) && input[kind].length<=40000)) throw new Error('This is not a TME workspace backup');
-    return {...current(),...input,reviews:input.reviews??{},batches:input.batches??[]};
+    const next={...current(),...input,reviews:input.reviews??{},batches:input.batches??[],uploads:{...input.uploads}};
+    for (const kind of sheets) if (next[kind].length && !next.uploads[kind]) next.uploads[kind]='已载入的资料';
+    if (next.source!=='Recovered TME documents'||next.bankNameCorrected) return next;
+    next.bankNameCorrected=true;
+    const keys=new Map();
+    next.bank=next.bank.map(row=>{
+      if(row.account!=='CIMB')return row;
+      const fixed={...row,account:'PUBLIC BANK'};
+      keys.set(C.bankKey(row),C.bankKey(fixed));
+      return fixed;
+    });
+    next.reviews=Object.fromEntries(Object.entries(next.reviews).map(([key,review])=>[keys.get(key)??key,review]));
+    next.batches=next.batches.map(batch=>({...batch,keys:batch.keys.map(key=>keys.get(key)??key)}));
+    return next;
   }
 
-  function save(next) {
+  function save(next, computed) {
     try {
       if(read()!==stored) throw new Error('This workspace changed in another tab. Reload before saving.');
       const snapshot=JSON.stringify(next);
@@ -36,12 +49,11 @@
       stored=snapshot;
     } catch (error) { throw new Error(error.message?.startsWith('This workspace')?error.message:'Browser storage is unavailable or full. Open the Site in a regular browser window.'); }
     state=next;
-    recalculate();
+    recalculate(computed);
   }
 
-  function recalculate(){
-    const issues=C.validate(state);
-    results=issues.length?[]:C.matches(state);
+  function recalculate(computed){
+    results=state.checked&&ready()?computed??C.matches(state):[];
     accepted=results.filter(item=>state.reviews[item.key]?.status==='approved').map(item=>({key:item.key,...state.reviews[item.key]}));
   }
 
@@ -57,62 +69,64 @@
     document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(href),1200);
   }
 
-  function view(name,keep=false){
-    screen=name;
-    if(!keep)notify('');
-    document.querySelectorAll('nav button').forEach(button=>button.toggleAttribute('aria-current',button.dataset.view===name));
-    document.querySelector(`nav [data-view="${name}"]`).setAttribute('aria-current','page');
-    render();
+  const ready=()=>required.every(kind=>state.uploads[kind])&&state.debtors.length>0&&state.invoices.length>0&&!C.validate(state).length;
+  const sourceFormat={debtors:'.gz,.xlsx,.csv,.tsv',invoices:'.gz,.xlsx,.csv,.tsv',credits:'.xlsx,.csv,.tsv',bank:'.pdf,.xlsx,.csv,.tsv',advice:'.xlsx,.csv,.tsv'};
+  const reviewLocked=()=>Object.keys(state.reviews).length>0;
+
+  function fileButton(kind, text, disabled, primary=false){
+    return `<label class="file ${disabled?'disabled':''}"><span class="button ${primary?'primary':'secondary'}">${text}</span><input type="file" data-import="${kind}" aria-label="${text} ${sourceLabels[kind]}" accept="${sourceFormat[kind]}" ${disabled?'disabled':''}></label>`;
   }
 
   function render(){
-    $('#screen').innerHTML=screen==='review'?renderReview():screen==='sources'?renderSources():renderExports();
-    if(screen==='review')renderTable();
+    if($('#advanced')?.open)extrasOpen=true;
+    const count=required.filter(kind=>state.uploads[kind]).length;
+    const unlocked=ready();
+    const hasArchive=Object.values(state.uploads).some(Boolean)||state.batches.length;
+    const newButton=$('#new-batch');
+    newButton.hidden=!hasArchive;
+    newButton.disabled=Boolean(busy);
+    $('#screen').innerHTML=`<section class="panel" aria-labelledby="source-title"><div class="panel-head"><span class="step" aria-hidden="true">1</span><h2 id="source-title">上传账务资料</h2><span class="counter">${count} / 3 已上传</span></div><div class="panel-body">
+      <div class="source-line">${required.map(kind=>{
+        const loaded=state.uploads[kind];
+        return `<div class="source ${loaded?'done':''}"><h3 class="source-name">${sourceLabels[kind]}</h3><div class="source-status ${loaded?'good':''}" ${loaded?`title="${escape(loaded)}"`:''}>${loaded?`✓ 已上传 · ${state[kind].length.toLocaleString('en-MY')} 条`:busy===kind?'读取中…':'等待上传'}</div><div class="actions">${fileButton(kind,loaded?'更换':'上传',Boolean(busy)||Boolean(loaded&&reviewLocked()))}${kind==='credits'&&!loaded?'<button class="quiet" type="button" data-template="credits">下载空表</button>':''}</div></div>`;
+      }).join('')}</div><p class="usage-note">没有 Credit Note 时，可上传只有表头的空表。</p></div></section>
+      <section class="panel" aria-labelledby="bank-title"><div class="panel-head"><span class="step" aria-hidden="true">2</span><h2 id="bank-title">上传 Bank Statement</h2>${completed?'<span class="counter">✓ 检查完成</span>':''}</div><div class="panel-body">
+        ${unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'重新上传':'上传银行流水',Boolean(busy)||reviewLocked(),true)}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>检查已载入的 ${state.bank.length} 笔流水</button>`:''}<span class="formats">Public Bank PDF、Excel 或 CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','上传银行流水',true,true)}<p class="bank-wait">${count===3?'账务资料需要修正后才能继续。':'请先上传上面的三个文件。'}</p></div>`}
+        <div id="progress" class="progress" ${busy==='bank'||completed?'':'hidden'}><div class="progress-label"><span id="progress-label">${escape(progressLabel||'检查完成')}</span><span id="progress-value">${completed&&busy!=='bank'?100:progress}%</span></div><div class="track" role="progressbar" aria-label="检查进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${completed&&busy!=='bank'?100:progress}"><div id="progress-bar" class="bar" style="width:${completed&&busy!=='bank'?100:progress}%"></div></div></div>
+      </div></section>
+      <div id="results">${completed&&state.checked&&busy!=='bank'?renderResults():''}</div>
+      <details id="advanced" class="advanced" ${extrasOpen?'open':''}><summary>备份和财务工具</summary><div class="actions"><a href="https://docs.google.com/spreadsheets/u/0/" target="_blank" rel="noopener">打开 Google Sheets</a><button type="button" id="backup" class="button secondary small">下载备份</button><label class="file"><span class="button secondary small">载入备份</span><input type="file" id="restore" aria-label="载入备份" accept=".json,application/json" ${busy?'disabled':''}></label>${fileButton('advice','上传 Payment Advice',Boolean(busy))}</div>${renderExports()}</details>`;
     if(persistError)notify(persistError,true);
   }
 
-  function renderReview() {
-    const outstanding=results.filter(item=>!state.reviews[item.key]);
-    const proposals=outstanding.filter(item=>item.allocations.length).length;
-    const bankSpan=state.bank.length?`${displayDate(state.bank.map(a=>a.date).sort()[0])} – ${displayDate(state.bank.map(a=>a.date).sort().at(-1))}`:'';
-    const note=state.source==='Recovered TME documents'?`Recovered CIMB statement · ${bankSpan}`:bankSpan?`Statement period · ${bankSpan}`:'Upload accounting data and bank credits to start.';
-    return `<div class="pagehead"><div><h1>Payment review</h1><p>${escape(note)}</p></div><button class="button secondary" type="button" data-view="sources">Manage data sources</button></div>
-      <section class="kpis" aria-label="Reconciliation summary">
-       ${[['Bank credits',state.bank.length.toLocaleString('en-MY')],['Total received',money(C.sum(state.bank.map(row=>row.amount)))],['Proposed matches',proposals.toLocaleString('en-MY')],['Approved',accepted.length.toLocaleString('en-MY')]].map(([label,n],i)=>`<article class="kpi ${i===3?'accent':''}"><span>${label}</span><strong>${n}</strong></article>`).join('')}
-      </section>
-      <section class="panel"><div class="panelhead"><h2>Receipts</h2><div class="controls"><input id="search" type="search" placeholder="Search bank memo or invoice" aria-label="Search bank memo or invoice" value="${escape(query)}"><select id="filter" aria-label="Receipt category">
-       <option value="all">All categories</option>${Object.entries(statuses).filter(([key])=>!['test','approved','excluded'].includes(key)).map(([key,[label]])=>`<option value="${key}" ${filter===key?'selected':''}>${label}</option>`).join('')}</select>
-       <select id="review-filter" aria-label="Review status"><option value="all">All review statuses</option>${[['open','Awaiting review'],['approved','Approved'],['excluded','Excluded']].map(([s,label])=>`<option value="${s}" ${reviewFilter===s?'selected':''}>${label}</option>`).join('')}</select></div></div><div id="receipts"></div></section>`;
+  function success(item){
+    const review=state.reviews[item.key];
+    if(review)return review.status==='approved';
+    return ['matched','multiple','group','deduction'].includes(item.category)&&item.allocations.length>0;
   }
 
-  function renderTable(){
-    const term=query.trim().toUpperCase();
-    const rows=results.filter(item=>{
-      const review=state.reviews[item.key];
-      if(reviewFilter!=='all' && (review?.status??'open')!==reviewFilter)return false;
-      if(filter!=='all' && item.category!==filter)return false;
-      const choices=review?.allocations??item.allocations;
-      return !term||[item.bank.memo,item.bank.reference,item.bank.date,item.key,...choices.map(a=>a.key)].join(' ').toUpperCase().includes(term);
-    });
-    page=Math.min(page,Math.max(0,Math.ceil(rows.length/pageSize)-1));
-    if(!rows.length){
-      const issues=C.validate(state);
-      $('#receipts').innerHTML=`<div class="empty"><strong>${issues.length?'Source validation failed':state.bank.length?'No receipts match this view':'No bank credits loaded'}</strong>${issues.length?escape(issues[0]):state.bank.length?'Adjust the filters or search.':'Open Data Sources to upload a statement or load a workspace backup.'}</div>`;return;
-    }
-    $('#receipts').innerHTML=`<div class="table-scroll"><table class="ledger"><thead><tr><th scope="col">Date</th><th scope="col">Bank description</th><th scope="col" class="money">Credit</th><th scope="col">Match category</th><th scope="col">Review</th><th scope="col"><span class="nowrap">Action</span></th></tr></thead><tbody>
-      ${rows.slice(page*pageSize,(page+1)*pageSize).map(item=>{
+  function explain(item){
+    if(state.reviews[item.key]?.status==='excluded')return state.reviews[item.key].reason||'财务已排除这笔收款。';
+    if(item.reason==='Payment advice cash does not equal the bank credit.')return '付款明细的现金合计与银行入账不符。';
+    if(item.reason==='Payment advice contains an unresolved invoice or debtor.')return '付款明细中的发票号或客户无法确认。';
+    if(item.reason==='Advice allocation exceeds an outstanding balance.')return '分配金额超过发票未结清余额。';
+    if(item.reason==='An advice document is dated after the receipt.'||item.reason==='A referenced document is dated after the receipt.')return '发票日期晚于银行收款日。';
+    if(item.reason==='Payment advice reference is shared by multiple records.')return '同一个付款参考号出现在多笔交易中。';
+    if(item.reason==='An invoice reference appears under multiple documents.')return '同一个发票号对应多条记录。';
+    return ({suggested:'客户名称和金额相符，但流水备注缺少可确认的发票号。',partial:'找到发票，但收款小于未结清金额。',deduction:'找不到与扣款金额对应的有效 Credit Note。',advice:'识别到付款方，需要 Payment Advice 或发票号码。',ambiguous:'流水里的发票号和未结清金额无法唯一核对。',duplicate:'发现疑似重复入账，请对照银行原件。','invoice-missing':'流水含发票号码，但未在当前 MYR 未结清发票中找到。','non-ar':'流水来自支付平台或电子钱包，需要单独核对。',unmatched:'流水备注里找不到可确认的客户或发票号。'})[item.category]??'请核对发票分配和收款金额。';
+  }
+
+  function renderResults(){
+    const passed=results.filter(success);
+    const failed=results.filter(item=>!success(item));
+    const rows=resultView==='success'?passed:failed;
+    return `<section class="panel" aria-labelledby="results-title"><div class="panel-head"><h2 id="results-title">检查结果</h2><span class="counter">共 ${results.length} 笔入账</span></div><div class="panel-body">
+      <div class="result-controls" role="group" aria-label="筛选检查结果"><button type="button" class="button secondary result-tab" data-result="success" aria-pressed="${resultView==='success'}">✓ 匹配成功 ${passed.length}</button><button type="button" class="button secondary result-tab" data-result="fail" aria-pressed="${resultView==='fail'}">未匹配 ${failed.length}</button></div><p class="result-note">${resultView==='success'?'成功记录可点「核对」后确认。':'每笔记录都列出未能自动匹配的原因。'}</p>
+      ${rows.length?`<div class="result-list"><table class="ledger"><thead><tr><th scope="col">日期</th><th scope="col">银行备注</th><th scope="col" class="money">入账金额</th><th scope="col">${resultView==='success'?'匹配的发票':'未匹配原因'}</th><th scope="col">核对</th></tr></thead><tbody>${rows.map(item=>{
         const review=state.reviews[item.key], choices=review?.allocations??item.allocations;
-        const details=choices.length?choices.map(a=>a.key.split('|').slice(1).filter((_,i)=>i!==1).join(' · ')).join(', '):item.bank.reference??'';
-        return `<tr><td class="date">${displayDate(item.bank.date)}</td><td class="memo"><div class="line" title="${escape(item.bank.memo)}">${escape(item.bank.memo)}</div>${details?`<small>${escape(details)}</small>`:''}</td><td class="money">${money(item.bank.amount)}</td><td>${chip(item.category)}</td><td>${review?chip(review.status):'Pending'}</td><td><button type="button" class="button secondary small" data-receipt="${item.key}">${review?'View':'Review'}</button></td></tr>`;
-      }).join('')}</tbody></table></div><div class="pagination"><span>${page*pageSize+1}–${Math.min((page+1)*pageSize,rows.length)} of ${rows.length} receipts</span><div class="actions"><button type="button" class="button secondary small" data-page="-1" ${page===0?'disabled':''}>Previous</button><button type="button" class="button secondary small" data-page="1" ${(page+1)*pageSize>=rows.length?'disabled':''}>Next</button></div></div>`;
-  }
-
-  function renderSources(){
-    const details={debtors:'Customer codes and names.',invoices:'Load an open-item snapshot by debtor and currency.',credits:'Credit notes and available balances. Leave empty when none apply.',bank:'MYR bank credits with dates and descriptions.',advice:'Allocate one bank reference across invoice numbers and outlets.'};
-    return `<div class="pagehead"><div><h1>Data sources</h1><p>Import CSV, TSV or the first worksheet in an XLSX file.</p></div>${state.bank.length?'<button class="button secondary" data-new-batch>Start a new batch</button>':''}</div>
-      <div class="callout">Google Sheets is the source archive. This workspace runs and saves reviews in your browser. Download a backup if you need to resume on a different browser.</div>
-      <div class="source-grid">${sheets.map(kind=>`<section class="source-card"><div class="line"><h3>${sourceLabels[kind]}</h3><span class="chip ${state[kind].length?'good':''}">${state[kind].length.toLocaleString('en-MY')} rows</span></div><small>${details[kind]}</small><label class="field">Choose file<input type="file" data-import="${kind}" accept=".csv,.tsv,.xlsx"></label><button type="button" class="linklike" data-template="${kind}">Download CSV headers</button></section>`).join('')}</div>
-      <section class="panel"><div class="panelbody"><h2>Workspace backup</h2><p class="muted">Restore a TME workspace file to an empty browser. A backup contains finance data and review history.</p><label class="field source-restore">Choose workspace JSON<input type="file" id="restore" accept=".json,application/json"></label></div></section>`;
+        const details=choices.map(a=>a.key.split('|').filter((_,i)=>i===1||i===3).join(' · ')).join('、');
+        return `<tr><td class="date">${displayDate(item.bank.date)}</td><td class="memo">${escape(item.bank.memo)}</td><td class="money">${money(item.bank.amount)}</td><td class="reason">${escape(resultView==='success'?details:explain(item))}${review?`<small>${chip(review.status)}</small>`:''}</td><td><button type="button" class="button secondary small" data-receipt="${item.key}">${review?'查看':'核对'}</button></td></tr>`;
+      }).join('')}</tbody></table></div>`:`<div class="empty">${resultView==='success'?'暂时没有自动匹配的收款。':'没有待处理的收款。'}</div>`}</div></section>`;
   }
 
   function blockers(item,review) {
@@ -128,10 +142,9 @@
 
   function renderExports(){
     const ready=exportable();
-    const parked=accepted.map(review=>[results.find(item=>item.key===review.key),review]).filter(([item,review])=>item&&blockers(item,review));
-    return `<div class="pagehead"><div><h1>Export batches</h1><p>Prepare a review record or an AutoCount test workbook.</p></div><button class="button secondary" data-review-csv>Download review CSV</button></div>
-      <section class="panel"><div class="panelbody"><h2>AutoCount test workbook</h2><p class="muted">Uses the original AR Payment column order. Use a test company to verify the payment method, receipt numbering and knock-off. Production import is pending verification.</p><form class="export-form" id="export-form"><label class="field">PaymentMethod code<input name="method" maxlength="20" placeholder="Exact code from AutoCount" required ${ready.length?'':'disabled'}></label><button class="button primary" ${ready.length?'':'disabled'}>Create test XLS (${ready.length})</button></form>${parked.length?`<p class="muted">${parked.length} approved receipts are in an existing batch or require manual export checks.</p>`:''}</div></section>
-      <section class="panel"><div class="panelhead"><h2>Batch history</h2>${state.batches.length?'<button class="button secondary small" data-batch-csv>Download export log CSV</button>':''}</div>${state.batches.length?`<div class="table-scroll"><table class="ledger"><thead><tr><th>Batch</th><th>Created (MYT)</th><th>Receipts</th><th class="money">Total</th><th>Workbook</th></tr></thead><tbody>${state.batches.map(batch=>`<tr><td>${escape(batch.id)}</td><td>${prettyStamp(batch.at)}</td><td>${batch.keys.length}</td><td class="money">${money(batch.total)}</td><td><button class="button secondary small" data-batch="${escape(batch.id)}">Download again</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">No test batches yet.</div>'}</section>`;
+    return `${reviewLocked()?'<div class="actions"><button type="button" class="button secondary small" data-review-csv>下载审核 CSV</button></div>':''}
+      ${ready.length?`<form class="export-form" id="export-form"><label class="field">AutoCount PaymentMethod<input name="method" maxlength="20" placeholder="输入 AutoCount 付款方式代码" required></label><button class="button secondary">生成测试 XLS（${ready.length} 笔）</button></form>`:''}
+      ${state.batches.length?`<div class="actions"><button class="button secondary small" data-batch-csv>下载测试批次记录</button>${state.batches.map(batch=>`<button class="button secondary small" data-batch="${escape(batch.id)}">重下载 ${escape(batch.id)}</button>`).join('')}</div>`:''}`;
   }
 
   function openReceipt(key){
@@ -157,15 +170,15 @@
     const candidates=choicesForReceipt();
     const disabled=Boolean(currentBatch);
     const status=review?chip(review.status):chip(active.category);
-    const reason=review?.reason??active.reason;
-    $('#receipt-form').innerHTML=`<div class="dialoghead"><h2 id="receipt-title">Review bank receipt</h2><button class="button secondary small" type="button" data-close>Close</button></div>
+    const reason=review?.reason|| (success(active)?'银行入账与所列发票已匹配。':explain(active));
+    $('#receipt-form').innerHTML=`<div class="dialoghead"><h2 id="receipt-title">核对收款</h2><button class="button secondary small" type="button" data-close>关闭</button></div>
       <div class="dialogbody"><div class="summaryline">${status}<strong>${money(active.bank.amount)}</strong><span>${displayDate(active.bank.date)} · ${escape(active.bank.account)}</span></div><p>${escape(active.bank.memo)}</p><p class="muted">${escape(reason)}${currentBatch?' · Test batch '+escape(currentBatch):''}</p>
-      <div id="receipt-notice" class="callout warn" role="status" hidden></div><h3>Invoice allocations</h3><datalist id="invoice-options">${[...candidates.keys()].map(label=>`<option value="${escape(label)}"></option>`).join('')}</datalist>
+      <div id="receipt-notice" class="callout warn" role="status" hidden></div><h3>发票分配</h3><datalist id="invoice-options">${[...candidates.keys()].map(label=>`<option value="${escape(label)}"></option>`).join('')}</datalist>
       <div class="allocations">${working.map((line,index)=>{
         const invoice=candidates.get(line.input);
-        return `<div class="allocation" data-line="${index}"><label class="field">Debtor · Type · Document<input list="invoice-options" name="input" value="${escape(line.input)}" placeholder="Search debtor code or invoice" ${disabled?'disabled':''}>${invoice?`<small>Open ${money(invoice.outstanding)}</small>`:''}</label><label class="field">Cash (RM)<input name="cash" inputmode="decimal" value="${escape(line.cash)}" ${disabled?'disabled':''}></label><label class="field">Credit Note No.<input name="credit" value="${escape(line.credit)}" ${disabled?'disabled':''}></label><label class="field">Deduction (RM)<input name="deduction" inputmode="decimal" value="${escape(line.deduction)}" ${disabled?'disabled':''}></label><button class="button secondary small" type="button" data-remove="${index}" ${disabled?'disabled':''}>Remove</button></div>`;
-      }).join('')}</div>${disabled?'':`<div><button class="button secondary small" type="button" data-add>Add allocation</button></div><label class="field">Review note<input name="reason" id="review-note" maxlength="240" value="${escape(review?.reason??'')}" placeholder="Required when excluding a receipt"></label>`}</div>
-      <div class="dialogfoot"><span class="muted">${review?.at?prettyStamp(review.at):'Pending review'}</span><div class="actions">${disabled?'':`<button type="button" class="button secondary" data-exclude>Exclude</button>${review?'<button type="button" class="button secondary" data-reopen>Reopen</button>':''}<button class="button primary" ${active.category==='duplicate'?'disabled':''}>Approve</button>`}</div></div>`;
+        return `<div class="allocation" data-line="${index}"><label class="field">客户代码 · 类型 · 发票号<input list="invoice-options" name="input" value="${escape(line.input)}" placeholder="输入客户代码或发票号" ${disabled?'disabled':''}>${invoice?`<small>未结清 ${money(invoice.outstanding)}</small>`:''}</label><label class="field">收款 (RM)<input name="cash" inputmode="decimal" value="${escape(line.cash)}" ${disabled?'disabled':''}></label><label class="field">Credit Note 号码<input name="credit" value="${escape(line.credit)}" ${disabled?'disabled':''}></label><label class="field">扣款 (RM)<input name="deduction" inputmode="decimal" value="${escape(line.deduction)}" ${disabled?'disabled':''}></label><button class="button secondary small" type="button" data-remove="${index}" ${disabled?'disabled':''}>移除</button></div>`;
+      }).join('')}</div>${disabled?'':`<div><button class="button secondary small" type="button" data-add>添加发票</button></div><label class="field">审核备注<input name="reason" id="review-note" maxlength="240" value="${escape(review?.reason??'')}" placeholder="排除收款时填写原因"></label>`}</div>
+      <div class="dialogfoot"><span class="muted">${review?.at?prettyStamp(review.at):'待财务确认'}</span><div class="actions">${disabled?'':`<button type="button" class="button secondary" data-exclude>排除</button>${review?'<button type="button" class="button secondary" data-reopen>撤回确认</button>':''}<button class="button primary" ${active.category==='duplicate'?'disabled':''}>确认匹配</button>`}</div></div>`;
   }
 
   function readWorking(){
@@ -196,7 +209,7 @@
     $('#receipt-dialog').close();
     active=null;
     render();
-    notify(status==='open'?'Receipt reopened.':status==='excluded'?'Receipt excluded.':'Receipt approved.');
+    notify(status==='open'?'已撤回确认。':status==='excluded'?'已排除这笔收款。':'已确认匹配。');
   }
 
   function buildPaymentRows(items,method){
@@ -240,27 +253,69 @@
     download('TME-Matching-Review.csv',C.csv([headings,...data]),'text/csv');
   }
 
+  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+  function showProgress(percent,label){
+    progress=percent;
+    progressLabel=label;
+    $('#progress-label').textContent=label;
+    $('#progress-value').textContent=`${percent}%`;
+    $('#progress-bar').style.width=`${percent}%`;
+    $('#progress [role=progressbar]').setAttribute('aria-valuenow',String(percent));
+  }
+
+  async function checkBank(file){
+    if(busy)return;
+    if(!ready())throw new Error('请先上传并核对三个账务文件。');
+    if(file&&reviewLocked())throw new Error('此批已有审核记录。请选择「开始新一批」后再上传。');
+    const wasComplete=completed;
+    busy='bank';completed=false;progress=0;progressLabel='准备检查…';
+    notify('');render();
+    try {
+      await pause(80);
+      showProgress(12,'读取银行流水…');
+      await pause(310);
+      const bank=file?await I.readFile('bank',file,p=>showProgress(12+Math.floor(p*38),'读取并核对银行流水…')):state.bank;
+      if(!bank.length)throw new Error('文件里没有可检查的 MYR 入账记录。');
+      showProgress(57,'检查金额和重复记录…');
+      await pause(360);
+      const next={...state,bank,checked:true,uploads:{...state.uploads,bank:file?.name??state.uploads.bank??'已载入的银行流水'}};
+      showProgress(78,'匹配客户和发票…');
+      await pause(400);
+      const computed=C.matches(next);
+      save(next,computed);
+      showProgress(100,'检查完成');
+      await pause(420);
+      resultView=computed.some(success)?'success':'fail';
+      completed=true;
+    } catch (error) {
+      completed=wasComplete;
+      progressLabel=wasComplete?'检查完成':'';
+      notify(error.message,true);
+    } finally {
+      busy='';render();
+    }
+  }
+
   async function importSource(input,kind){
     const file=input.files[0];
-    if(!file)return;
-    if(file.size>15_000_000)throw new Error('Select a file under 15 MB.');
-    const cells=/\.xlsx$/i.test(file.name)?await W.readXlsx(await file.arrayBuffer()):C.readDelimited(await file.text());
-    const inputRows=C.parseTable(kind,cells);
-    let rows=inputRows;
-    let duplicates=0;
-    if(kind==='bank'){
-      if(!state.debtors.length || !state.invoices.length || C.validate(state).length)throw new Error('Load a valid Debtor List and Outstanding Invoice file first.');
-      const seen=new Set([...state.bank.map(C.bankKey),...state.batches.flatMap(batch=>batch.keys)]);
-      const added=inputRows.filter(item=>{const key=C.bankKey(item);if(seen.has(key)){duplicates++;return false;}seen.add(key);return true;});
-      rows=[...state.bank,...added];
+    if(!file||busy)return;
+    if(kind==='bank'){await checkBank(file);return;}
+    if(kind!=='advice'&&state.uploads[kind]&&reviewLocked())throw new Error('此批已有审核记录。请选择「开始新一批」后更换资料。');
+    busy=kind;notify('');render();
+    try {
+      const rows=await I.readFile(kind,file);
+      if(['debtors','invoices','advice'].includes(kind)&&!rows.length)throw new Error(`${sourceLabels[kind]} 文件没有有效记录。`);
+      const next={...state,[kind]:rows,checked:false,uploads:{...state.uploads,[kind]:file.name},source:state.source||'Uploaded sources'};
+      const duplicates=C.validate({...next,invoices:kind==='invoices'?rows:[],credits:kind==='credits'?rows:[]}).filter(issue=>issue.startsWith('Duplicate'));
+      if(duplicates.length)throw new Error(`发现重复记录。${duplicates.slice(0,4).join('\n')}`);
+      const complete=required.every(key=>next.uploads[key]);
+      const issues=complete?C.validate(next):[];
+      if(issues.length)throw new Error(`账务资料不一致，请核对客户代码和重复记录。\n${issues.slice(0,5).join('\n')}`);
+      save(next);completed=false;progressLabel='';
+    } finally {
+      busy='';render();
     }
-    if(!['advice','bank'].includes(kind)&&Object.keys(state.reviews).length)throw new Error('Save a backup and use a clean browser workspace for a new accounting snapshot.');
-    const proposed={...state,[kind]:rows,source:state.source||'Uploaded sources'};
-    const issues=C.validate(proposed);
-    if(issues.length)throw new Error(issues.slice(0,5).join('\n'));
-    save(proposed);
-    render();
-    notify(`${sourceLabels[kind]} · ${inputRows.length-duplicates} rows loaded.${duplicates?` ${duplicates} repeated bank rows skipped.`:''}`);
   }
 
   document.addEventListener('click',event=>{
@@ -269,8 +324,8 @@
     const data=button.dataset;
     const handleReceiptError=error=>{const note=$('#receipt-notice');note.textContent=error.message;note.hidden=false;};
     try{
-      if(data.view){view(data.view);return;}
-      if(data.page){page+=Number(data.page);renderTable();return;}
+      if(data.result){resultView=data.result;$('#results').innerHTML=renderResults();$('#results').querySelector(`[data-result="${resultView}"]`).focus();return;}
+      if(data.runExisting!==undefined){checkBank().catch(error=>notify(error.message,true));return;}
       if(data.receipt){openReceipt(data.receipt);return;}
       if(data.close!==undefined){$('#receipt-dialog').close();active=null;return;}
       if(data.remove!==undefined || data.add!==undefined){working=readWorking();if(data.add!==undefined)working.push({input:'',cash:'',credit:'',deduction:''});else working.splice(Number(data.remove),1);renderReceipt();return;}
@@ -278,9 +333,9 @@
       if(data.reopen!==undefined){receiptDecision('open');return;}
       if(button.id==='backup'){download(`TME-workspace-${stamp().slice(0,10)}.json`,JSON.stringify(state),'application/json');return;}
       if(data.newBatch!==undefined){
-        if(!window.confirm('Start a new batch? The current sources and reviews will be downloaded as a backup before the workspace is cleared. Test batch history will stay available.'))return;
+        if(!window.confirm('开始新一批？当前的资料和审核记录会先下载为备份。'))return;
         download(`TME-workspace-${stamp().slice(0,10)}.json`,JSON.stringify(state),'application/json');
-        save({...current(),batches:state.batches});render();notify('New batch ready. Load the Debtor List and Outstanding Invoice first.');return;
+        save({...current(),batches:state.batches});completed=false;progressLabel='';extrasOpen=false;$('#advanced').open=false;notify('');render();return;
       }
       if(data.template){download(`${sourceLabels[data.template]}-headers.csv`,C.csv([C.columns[data.template]]),'text/csv');return;}
       if(data.reviewCsv!==undefined){reviewCsv();return;}
@@ -289,23 +344,18 @@
     }catch(error){if(active&&$('#receipt-dialog').open)handleReceiptError(error);else notify(error.message,true);}
   });
 
-  document.addEventListener('input',event=>{
-    if(event.target.id==='search'){query=event.target.value;page=0;renderTable();}
-  });
   document.addEventListener('change',async event=>{
     const input=event.target;
-    if(input.id==='filter'){filter=input.value;page=0;renderTable();return;}
-    if(input.id==='review-filter'){reviewFilter=input.value;page=0;renderTable();return;}
     if(!input.dataset.import&&input.id!=='restore')return;
     try {
       if(input.dataset.import){await importSource(input,input.dataset.import);return;}
       if(!input.files[0])return;
-      if(input.files[0].size>20_000_000)throw new Error('Workspace backup is too large.');
-      if(sheets.some(kind=>state[kind].length))throw new Error('This browser already contains a workspace. Use a new browser profile to restore a different one.');
+      if(input.files[0].size>20_000_000)throw new Error('备份文件过大。');
+      if(sheets.some(kind=>state[kind].length))throw new Error('当前已有资料。请先开始新一批，再载入备份。');
       const next=decode(JSON.parse(await input.files[0].text()));
       const issues=C.validate(next);
       if(issues.length)throw new Error(issues.slice(0,5).join('\n'));
-      save(next);view('review');notify('Workspace backup loaded.');
+      save(next);completed=Boolean(next.checked&&ready());render();notify('已载入备份。');
     }catch(error){notify(error.message,true);}
     finally{input.value='';}
   });
@@ -315,7 +365,10 @@
     try{if(event.target.id==='receipt-form')receiptDecision('approved');else createBatch(event.target);}
     catch(error){if(event.target.id==='receipt-form'){const notice=$('#receipt-notice');notice.hidden=false;notice.textContent=error.message;}else notify(error.message,true);}
   });
-  window.addEventListener('storage',event=>{if(event.key===storageKey){persistError='Workspace updated in another tab. Reload this tab before saving changes.';notify(persistError,true);}});
+  document.addEventListener('toggle',event=>{if(event.target.id==='advanced')extrasOpen=event.target.open;},true);
+  window.addEventListener('storage',event=>{if(event.key===storageKey){persistError='同一批资料已在其他标签页更新。请重新载入本页。';notify(persistError,true);}});
   recalculate();
-  view(state.bank.length?'review':'sources');
+  completed=Boolean(state.checked&&ready());
+  if(completed&&!results.some(success))resultView='fail';
+  render();
 })();
