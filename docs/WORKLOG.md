@@ -21,3 +21,9 @@
 
 - Only Debtor List and Outstanding Invoice are required to unlock bank upload. Credit Note retains its usual parsing and validation when supplied. The workspace reuses existing source uploads and review storage.
 - Browser verified that both preloaded reports unlock bank upload while Credit Note is blank, and that the saved statement still reaches 100% and shows 228 results.
+
+## English UI and outlet matching
+
+- Translated the full one-page interface, including validation, progress, results, reviews and exports. Unmatched receipts now appear in expandable issue groups that retain their per-receipt reason.
+- Recognized full TME references when the bank memo runs them into preceding text or omits separators. Kept invoice date, uniqueness and amount checks. The recovered 228 credits now show 8 matched, 6 possible matches and 2 AEON receipts needing outlet-level advice.
+- Put optional Payment Advice and its CSV template beside bank upload. Uses exact invoice and DebtorCode allocations and checks that the cash split equals the bank amount before matching. Browser verified that one test receipt was automatically rechecked and split into two outlets after payment advice upload.

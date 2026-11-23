@@ -4,6 +4,7 @@
   const upper = value => clean(value).toUpperCase();
   const norm = value => upper(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const memoText = value => clean(value).replace(/\bNO:\s*\d{6}(?=[A-Z])/gi,' ');
+  const tmeReferences = value => [...new Set([...clean(value).matchAll(/TME[\s-]*(\d{2})[\s-]*(\d{6})(?![A-Z0-9])/gi)].map(match=>`TME ${match[1]} ${match[2]}`))];
   const codeOf = value => upper(value);
   const invoiceKey = item => [item.currency, item.code, item.kind, upper(item.number)].join('|');
   const bankKey = item => {
@@ -167,48 +168,59 @@
     const adviceGroups = new Map();
     for (const row of data.advice) { const key = upper(row.reference); if (!adviceGroups.has(key)) adviceGroups.set(key,[]); adviceGroups.get(key).push(row); }
     const wraps = value => ` ${norm(value)} `;
+    const adviceFits = (row, ref) => {
+      const bankReference=/\bNO:\s*(\d{6})(?!\d)/i.exec(row.memo)?.[1];
+      return upper(row.reference)===ref || Boolean(bankReference && norm(ref)===bankReference) || norm(ref).length>=6 && wraps(memoText(row.memo)).includes(wraps(ref));
+    };
     const covered = new Map();
     for (const row of data.bank) for (const key of adviceGroups.keys()) {
-      if (upper(row.reference) === key || norm(key).length >= 6 && wraps(row.memo).includes(wraps(key))) covered.set(key,(covered.get(key) ?? 0)+1);
+      if (adviceFits(row,key)) covered.set(key,(covered.get(key) ?? 0)+1);
     }
     const allocation = (item, cash) => ({key:invoiceKey(item),cash,deduction:0,credit:''});
     return data.bank.map(row => {
       const key = bankKey(row), memo = wraps(memoText(row.memo));
       const result = (category, reason, allocations=[]) => ({key,bank:row,category,reason,allocations});
       if (bankCounts.get(bankDuplicateKey(row)) > 1) return result('duplicate','Same receipt appears more than once. Verify each reference against the bank.');
-      const advice = [...adviceGroups.entries()].filter(([ref]) => upper(row.reference) === ref || norm(ref).length >= 6 && memo.includes(wraps(ref)));
+      const advice = [...adviceGroups.entries()].filter(([ref]) => adviceFits(row,ref));
       if (advice.length) {
-        if (advice.length > 1 || covered.get(advice[0][0]) !== 1) return result('ambiguous','Payment advice reference is shared by multiple records.');
+        if (advice.length > 1 || covered.get(advice[0][0]) !== 1) return result('advice-reference','The payment advice reference matches more than one record.');
         const lines = advice[0][1], adjusted = [];
         for (const line of lines) {
           const candidates = (exactIndex.get(norm(line.number)) ?? []).filter(item => !line.code || item.code === line.code);
-          if (candidates.length !== 1) return result('advice','Payment advice contains an unresolved invoice or debtor.');
+          if (candidates.length !== 1) return result('advice-document','An invoice or debtor on the payment advice could not be verified.');
           const item = candidates[0];
-          if (item.date && item.date > row.date) return result('advice','An advice document is dated after the receipt.');
-          if (line.cash + line.deduction > item.outstanding) return result('advice','Advice allocation exceeds an outstanding balance.');
-          if (line.deduction && !data.credits.some(credit => upper(credit.number) === upper(line.credit) && credit.code === item.code && isMYR(credit) && credit.available >= line.deduction && (!credit.invoice || upper(credit.invoice) === upper(item.number)))) return result('deduction','A deduction has no verified matching credit note.');
+          if (item.date && item.date > row.date) return result('invoice-date','An invoice on the payment advice is dated after the bank receipt.');
+          if (line.cash + line.deduction > item.outstanding) return result('advice-allocation','A payment advice allocation exceeds the outstanding balance.');
+          if (line.deduction && !data.credits.some(credit => upper(credit.number) === upper(line.credit) && credit.code === item.code && isMYR(credit) && credit.available >= line.deduction && (!credit.invoice || upper(credit.invoice) === upper(item.number)))) return result('credit-note','A deduction has no verified matching credit note.');
           adjusted.push({...allocation(item,line.cash),deduction:line.deduction,credit:line.credit});
         }
-        if (sum(adjusted.map(line => line.cash)) !== row.amount) return result('advice','Payment advice cash does not equal the bank credit.');
+        if (sum(adjusted.map(line => line.cash)) !== row.amount) return result('advice-amount','The payment advice cash total differs from the bank receipt.');
+        const issue=approvalIssue({bank:row},adjusted,data,[]);
+        if (issue) return result('advice-allocation',issue);
         const codes = new Set(adjusted.map(line => line.key.split('|')[1]));
         return result(codes.size>1?'group':adjusted.some(line=>line.deduction)?'deduction':'matched','Payment advice and bank credit reconcile.',adjusted);
       }
       if (/\b(GPAY NETWORK|TOUCH N GO|TNG DIGITAL)\b/.test(memo)) return result('non-ar','Payment gateway or wallet receipt. Review separately.');
-      const refs = [...exactIndex.entries()].filter(([ref]) => /\d/.test(ref) && ref.replaceAll(' ','').length >= 6 && memo.includes(` ${ref} `));
+      const standardRefs=tmeReferences(row.memo);
+      const missingRefs=standardRefs.filter(ref=>!exactIndex.has(ref));
+      const standardSet=new Set(standardRefs);
+      const refs = [...exactIndex.entries()].filter(([ref]) => standardSet.has(ref) || /\d/.test(ref) && ref.replaceAll(' ','').length >= 6 && memo.includes(` ${ref} `));
       if (refs.some(([,items])=>items.length !== 1)) return result('ambiguous','An invoice reference appears under multiple documents.');
       const direct = refs.map(([,items]) => items[0]);
       if (direct.length) {
-        if (direct.some(item=>item.date && item.date>row.date)) return result('ambiguous','A referenced document is dated after the receipt.');
+        if (missingRefs.length) return result('invoice-missing','One or more referenced invoices are missing from the outstanding list.');
+        if (direct.some(item=>item.date && item.date>row.date)) return result('invoice-date','A referenced invoice is dated after the bank receipt.');
         const outstanding = sum(direct.map(item=>item.outstanding));
         if (direct.length===1 && row.amount <= outstanding) return result(row.amount===outstanding?'matched':'partial',row.amount===outstanding?'Invoice reference and amount agree.':'Invoice reference found. Receipt is smaller than outstanding.',[allocation(direct[0],row.amount)]);
         if (direct.length>1 && outstanding===row.amount) return result(new Set(direct.map(item=>item.code)).size>1?'group':'multiple','All referenced documents reconcile to the receipt.',direct.map(item=>allocation(item,item.outstanding)));
-        return result('ambiguous','Invoice references were found but their balances do not reconcile to this receipt.');
+        return result('amount-mismatch','The referenced invoice balances differ from the bank receipt.');
       }
+      if (/\bAEON\b/.test(memo)) return result('outlet-advice','AEON is the group payer. Upload payment advice with invoice numbers or DebtorCodes to identify the outlets.');
       const named = names.filter(([name]) => memo.includes(` ${name} `));
       const namedMatches = invoices.filter(item=>item.outstanding===row.amount && (!item.date || item.date<=row.date) && named.some(([,debtor])=>debtor.code===item.code));
       if (namedMatches.length===1) return result('suggested','Debtor name and amount agree. Verify the payer and invoice.',[allocation(namedMatches[0],row.amount)]);
-      if (/TME\s*[- ]?\s*\d{2}\s*[- ]?\s*\d{6}(?!\d)/i.test(row.memo)) return result('invoice-missing','The bank memo includes a TME invoice-style reference with no matching MYR open item.');
-      if (named.length || /\bAEON\b/.test(memo)) return result('advice','Payer found. Use payment advice or assign the correct invoices.');
+      if (missingRefs.length) return result('invoice-missing','The referenced invoice was not found in the MYR outstanding list.');
+      if (named.length) return result('advice','Payer identified. Upload payment advice or select the correct invoices.');
       return result('unmatched','No reliable invoice or debtor reference was found.');
     });
   }

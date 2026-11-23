@@ -14,7 +14,7 @@
       size += value.length;
       if (size > max) {
         await reader.cancel();
-        throw new Error('解压后的文件过大。请按较短的日期范围导出。');
+        throw new Error('The uncompressed file is too large. Export a shorter date range.');
       }
       chunks.push(value);
     }
@@ -33,7 +33,7 @@
     const bytes = await decompress('gzip', await file.arrayBuffer());
     const doc = new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'application/xml');
     const report = doc.documentElement;
-    if (report.tagName !== 'PreviewSerializer') throw new Error('请选择 AutoCount 导出的报表 GZ 文件。');
+    if (report.tagName !== 'PreviewSerializer') throw new Error('Select a report exported from AutoCount as a GZ file.');
     const pages = [...report.children].filter(child => /^Page\d+$/.test(child.tagName));
     const rows = [];
     let currency = '';
@@ -54,15 +54,15 @@
         if (reportValue(entry) === 'Currency :') currency = reportValue(entries[i + 1]);
         const line = new Map(children(entry, 'Bricks').map(item => [point(item)[0], reportValue(item)]));
         if (!/^\d{4}-\d{2}-\d{2}$/.test(line.get(0) ?? '') || !['IN', 'DN'].includes(line.get(204))) continue;
-        if (!/^[A-Z]{3}$/.test(currency)) throw new Error('报表中的币种无法确认。');
+        if (!/^[A-Z]{3}$/.test(currency)) throw new Error('The report does not specify a valid currency.');
         rows.push([line.get(276),line.get(510),line.get(204),line.get(0),line.get(1524),currency,line.get(1170),line.get(1851)]);
       }
     }
-    if (!rows.length) throw new Error('找不到这个类型的报表记录。请核对所选文件。');
+    if (!rows.length) throw new Error('No records of this type were found. Check that you selected the right report.');
     return C.parseTable(kind, [C.columns[kind], ...rows]);
   }
 
-  const pdfFailure = '无法读取或核对这份银行 PDF。请上传带文字的 Public Bank Account Summary PDF，或改用银行导出的 Excel / CSV。';
+  const pdfFailure = 'This bank PDF could not be read or reconciled. Upload a text-based Public Bank Account Summary PDF or an Excel or CSV export from your bank.';
   const pdfText = value => value.replace(/\\(?:([0-7]{1,3})|\r\n|([\s\S]))/g, (_, octal, character) => {
     if (octal) return latin.decode(Uint8Array.of(parseInt(octal, 8) & 255));
     return ({n:'\n',r:'\r',t:'\t',b:'\b',f:'\f','\n':'','\r':''})[character] ?? character ?? '';
@@ -143,13 +143,13 @@
   }
 
   async function readFile(kind, file, onPage) {
-    if (!file.size || file.size > 15_000_000) throw new Error('请选择不超过 15 MB 的文件。');
+    if (!file.size || file.size > 15_000_000) throw new Error('Select a non-empty file up to 15 MB.');
     const name = file.name.toLowerCase();
     if (name.endsWith('.pdf') && kind === 'bank') return readBankPdf(await file.arrayBuffer(), onPage);
     if (name.endsWith('.gz') && ['debtors', 'invoices'].includes(kind)) return readReport(kind, file);
     if (name.endsWith('.xlsx')) return C.parseTable(kind, await root.TMEWorkbook.readXlsx(await file.arrayBuffer()));
     if (name.endsWith('.csv') || name.endsWith('.tsv')) return C.parseTable(kind, C.readDelimited(await file.text()));
-    throw new Error('此处不支持这个文件格式，请使用上传栏所列格式。');
+    throw new Error('This file format is unsupported. Choose one of the accepted formats.');
   }
 
   const api = {readFile, readBankPdf};
