@@ -29,7 +29,7 @@
     const ref=upper(reference);
     if(!ref)return false;
     const bankReference=/\bNO:\s*(\d{6})(?!\d)/i.exec(receipt.memo)?.[1];
-    return upper(receipt.reference)===ref || Boolean(bankReference&&norm(ref)===bankReference) || norm(ref).length>=6&&wraps(memoText(receipt.memo)).includes(wraps(ref));
+    return upper(receipt.reference)===ref || Boolean(bankReference&&(norm(ref)===bankReference||/^\d{1,5}$/.test(norm(ref))&&norm(ref).padStart(6,'0')===bankReference)) || norm(ref).length>=6&&wraps(memoText(receipt.memo)).includes(wraps(ref));
   }
 
   function hash(value) {
@@ -125,6 +125,7 @@
     for (let index = heading + 1; index < matrix.length; index++) {
       const row = matrix[index];
       if (!row.some(entry => clean(entry))) continue;
+      if (kind === 'advice' && !clean(row[map.InvoiceNo]) && !clean(row[map.CashAmount]) && !clean(row[map.Deduction])) continue;
       const read = name => clean(row[map[name]]);
       const need = name => { const value = read(name); if (!value) throw new Error(`${name} is missing`); return value; };
       const amount = (name, fallback) => read(name) ? cents(read(name)) : fallback;

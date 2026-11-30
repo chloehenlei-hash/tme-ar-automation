@@ -27,7 +27,7 @@
   const drafts=new Map();
   let busy='', progress=0, progressLabel='', completed=Boolean(state.checked), extrasOpen=false;
   let exportOpen=false;
-  let selected=new Set(), lastBulk=null;
+  let selected=new Set(), lastBulk=null, page='main', outletOpen=new Set();
   let closeTimer=0, panelMotion='', listMotion=false, revealResults=false, lastCounts=null;
   const reducedMotion=()=>window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   function closePanel(){
@@ -188,6 +188,7 @@
       <h2>Batch</h2><ol>
       <li class="${filesReady?'done':''}"><button type="button" data-rail="files" ${stage==='files'?'aria-current="step"':''}><span class="rail-marker" aria-hidden="true">${filesReady?'✓':''}</span><span>${filesReady?'Files ready':'Batch files'}</span></button></li>
       <li><button type="button" data-rail="review" ${stage==='review'?'aria-current="step"':''} ${filesReady?'':'disabled'}><span class="rail-marker" aria-hidden="true"></span><span>Review payments<small>${remaining} remaining</small></span></button></li>
+      <li><button type="button" data-rail="outlets" ${stage==='outlets'?'aria-current="step"':''} ${filesReady?'':'disabled'}><span class="rail-marker" aria-hidden="true"></span><span>Outlet details<small>${filesReady?`${outletRows().filter(row=>row.status==='waiting').length} waiting`:'After the bank check'}</small></span></button></li>
       <li><button type="button" data-rail="export" ${stage==='export'?'aria-current="step"':''} ${filesReady?'':'disabled'}><span class="rail-marker" aria-hidden="true"></span><span>OR Export<small>${countLabel(exportCount,'receipt')} ready</small></span></button></li>
       </ol><button type="button" class="text-button" data-rail="payments" ${filesReady?'':'disabled'}>View all payments</button>
     </nav>`;
@@ -206,7 +207,7 @@
     const collapsed=completed&&unlocked&&busy!=='bank'&&state.bank.length>0;
     const showResults=completed&&state.checked&&busy!=='bank';
     const exportReady=showResults?exportable():[];
-    const railStage=!showResults?'files':exportOpen?'export':'review';
+    const railStage=!showResults?'files':page==='outlets'?'outlets':exportOpen?'export':'review';
     $('#batch-rail').innerHTML=renderBatchRail(railStage,exportReady.length);
     const hasArchive=Object.values(state.uploads).some(Boolean)||state.batches.length;
     const newButton=$('#new-batch');
@@ -220,6 +221,11 @@
     const fileKinds=[...required,'bank',...(state.uploads.credits?['credits']:[]),...(state.uploads.advice||state.collections.length||state.advice.length?['advice']:[])];
     const shortFiles={debtors:'Debtors',invoices:'Invoices',bank:'Bank',credits:'Credit notes',advice:'Outlet details'};
     const outletCount=state.collections.length+new Set(state.advice.map(row=>row.reference.toUpperCase())).size;
+    if(page==='outlets'&&showResults){
+      $('#screen').innerHTML=renderOutletPage();
+      if(persistError)notify(persistError,true);
+      return;
+    }
     $('#screen').innerHTML=`${renderNextStep(showResults,unlocked,exportReady.length)}
     <details class="file-panel" id="batch-files" ${!collapsed||filesOpen?'open':''}><summary><span class="file-heading">Batch files</span><span class="file-pills">${fileKinds.map(kind=>`<span class="file-pill ${state.uploads[kind]?'loaded':''}" title="${escape(state.uploads[kind]??sourceLabels[kind])}">${state.uploads[kind]?'✓ ':''}${shortFiles[kind]}</span>`).join('')}</span><span class="file-chevron" aria-hidden="true">⌄</span></summary><div class="file-content">
       <section class="panel" aria-labelledby="source-title"><div class="panel-head"><h2 id="source-title">${isDemo()?'Accounting files':'Upload accounting files'}</h2><span class="counter">${isDemo()?'Sample data':`${count} of ${required.length} required files uploaded`}</span></div><div class="panel-body">
@@ -343,6 +349,79 @@
     save({...state,reviews});
     render();
     notify('Bulk action undone.');
+  }
+
+  const adviceMatched=['Collection Advice invoices and bank receipt reconcile.','Payment advice and bank credit reconcile.'];
+  const bankReference=item=>/\bNO:\s*(\d{6})(?!\d)/i.exec(item.bank.memo)?.[1]||C.clean(item.bank.reference);
+
+  function outletRows(){
+    const rows=[];
+    for(const item of results){
+      if(isIgnored(item))continue;
+      const review=state.reviews[item.key];
+      let status='';
+      if(adviceMatched.includes(item.reason))status=review?.status==='approved'?'confirmed':'matched';
+      else if(item.category==='advice-amount')status='differs';
+      else if(['advice-reference','advice-document','advice-allocation','credit-note'].includes(item.category))status='check';
+      else if(item.category==='outlet-advice')status=review?.status==='approved'?'confirmed':'waiting';
+      if(status)rows.push({item,status});
+    }
+    const order={differs:0,check:1,waiting:2,matched:3,confirmed:4};
+    return rows.sort((a,b)=>order[a.status]-order[b.status]||a.item.bank.date.localeCompare(b.item.bank.date));
+  }
+
+  function renderOutletPage(){
+    const rows=outletRows();
+    const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
+    const waiting=rows.filter(row=>row.status==='waiting');
+    const labels={waiting:['Waiting','warn'],matched:['Matched ✓','good'],confirmed:['Confirmed ✓','good'],differs:['Total differs','bad'],check:['Check advice','bad']};
+    const groups=new Map();
+    for(const line of state.advice){const ref=line.reference.toUpperCase();if(!groups.has(ref))groups.set(ref,[]);groups.get(ref).push(line);}
+    const files=[
+      ...state.collections.map(doc=>{const check=C.reviewCollection(doc,state);return {kind:'collection',id:doc.id,name:doc.name||doc.company||'Collection Advice',detail:`${escape(doc.company||'')} · ${countLabel(doc.lines.length,'line')} · ${money(doc.total)}`,ok:Boolean(check.bank),note:check.bank?'Matched':check.reason};}),
+      ...[...groups].map(([ref,lines])=>({kind:'rows',id:ref,name:`Bank ref. ${ref}`,detail:`${countLabel(lines.length,'invoice line')} · ${money(C.sum(lines.map(line=>line.cash)))}`,ok:results.some(item=>adviceMatched.includes(item.reason)&&bankReference(item)===(/^\d{1,5}$/.test(ref)?ref.padStart(6,'0'):ref)),note:''}))
+    ];
+    const rowHtml=({item,status})=>{
+      const [label,tone]=labels[status];
+      const open=outletOpen.has(item.key);
+      const review=state.reviews[item.key];
+      const allocations=review?.allocations?.length?review.allocations:item.allocations;
+      const detail=allocations.length?`<ul class="outlet-lines">${allocations.map(line=>{const [,code,,number]=line.key.split('|');return `<li><span><strong>${escape(number)}</strong><small>${escape(debtors.get(code)??code)}</small></span><strong class="money">${money(line.cash)}</strong></li>`;}).join('')}</ul>`:`<p class="muted">${escape(explain(item))}${bankReference(item)?` Use bank reference <strong>${escape(bankReference(item))}</strong> in the advice or template.`:''}</p>`;
+      return `<details class="outlet-row" data-outlet="${item.key}" ${open?'open':''}><summary><span class="outlet-payer">${escape(payerLabel(item,debtors))}<small>${escape(displayDate(item.bank.date))}</small></span><span class="outlet-ref">${escape(bankReference(item)||'—')}</span><strong class="money">${money(item.bank.amount)}</strong><span class="chip ${tone}">${label}</span></summary><div class="outlet-detail">${detail}<p class="muted outlet-memo">${escape(item.bank.memo)}</p>${status==='matched'?`<button type="button" class="text-button" data-receipt="${item.key}">Confirm in review</button>`:''}</div></details>`;
+    };
+    return `<section class="outlet-page" aria-labelledby="outlet-title">
+      <div class="outlet-head"><div><h2 id="outlet-title" tabindex="-1">Outlet details</h2><p class="muted">Upload how a head-office payment splits across outlets and invoices. The bank check re-runs after each upload.</p></div><button type="button" class="button secondary" data-rail="payments">Back to payments</button></div>
+      <div class="outlet-upload">
+        <label class="outlet-drop ${isDemo()?'disabled':''}" id="outlet-drop"><input type="file" multiple data-import="advice" accept="${sourceFormat.advice}" aria-label="Upload outlet details" ${isDemo()||busy?'disabled':''}><strong>${busy==='advice'?'Reading file…':'Drop files here or choose files'}</strong><span class="muted">Collection Advice PDF, Excel or CSV · several at once</span>${isDemo()?'<span class="muted">Uploads are available in Live Batch.</span>':''}</label>
+        <div class="outlet-template"><strong>No advice from the payer?</strong><span class="muted">Download a template that already lists the ${countLabel(waiting.length,'waiting payment')} with bank reference and amount. Fill in InvoiceNo, DebtorCode and CashAmount, then upload it here.</span><button type="button" class="button secondary small" data-outlet-template ${waiting.length?'':'disabled'}>Download template</button></div>
+      </div>
+      <div class="outlet-list-head"><h3>Head-office payments · ${rows.length}</h3><span class="muted">${countLabel(waiting.length,'payment')} waiting · ${money(C.sum(waiting.map(row=>row.item.bank.amount)))}</span></div>
+      <div class="outlet-columns" aria-hidden="true"><span>Payer</span><span>Bank ref.</span><span class="money">Received</span><span>Status</span></div>
+      <div class="outlet-list">${rows.length?rows.map(rowHtml).join(''):'<p class="empty">No payments need outlet details.</p>'}</div>
+      <div class="outlet-list-head"><h3>Uploaded outlet details · ${files.length}</h3></div>
+      <div class="outlet-files">${files.length?files.map(file=>`<div class="outlet-file"><span><strong>${escape(file.name)}</strong><small>${file.detail}</small></span><span class="chip ${file.ok?'good':'warn'}">${file.ok?'Matched':'Not matched'}</span>${file.note&&!file.ok?`<small class="muted outlet-file-note">${escape(file.note)}</small>`:''}${isDemo()?'':`<button type="button" class="text-button" data-remove-advice="${escape(file.kind)}:${escape(file.id)}">Remove</button>`}</div>`).join(''):'<p class="empty">No outlet details uploaded yet.</p>'}</div>
+    </section>`;
+  }
+
+  function outletTemplate(){
+    const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
+    const rows=outletRows().filter(row=>row.status==='waiting').map(({item})=>[bankReference(item),'','','','','',payerLabel(item,debtors),item.bank.date,amount(item.bank.amount)]);
+    download(`TME-Outlet-Details-Template-${stamp().slice(0,10)}.csv`,C.csv([[...C.columns.advice,'PayerName','BankDate','BankAmount'],...rows]),'text/csv');
+  }
+
+  async function removeAdvice(value){
+    const [kind,...rest]=value.split(':');const id=rest.join(':');
+    const next={...state,checked:false};
+    if(kind==='collection')next.collections=state.collections.filter(doc=>doc.id!==id);
+    else next.advice=state.advice.filter(line=>line.reference.toUpperCase()!==id);
+    if(!next.collections.length&&!next.advice.length){const uploads={...state.uploads};delete uploads.advice;next.uploads=uploads;}
+    save(next);completed=false;
+    await checkBank();
+  }
+
+  async function importAdviceFiles(files){
+    const list=[...files].filter(Boolean);
+    for(let i=0;i<list.length;i++)await importSource({files:[list[i]]},'advice',i===list.length-1);
   }
 
   function renderStatusCards(sets){
@@ -757,7 +836,7 @@
     }
   }
 
-  async function importSource(input,kind){
+  async function importSource(input,kind,recheckAfter=true){
     const file=input.files[0];
     if(!file||busy||isDemo())return;
     if(kind==='bank'){await checkBank(file);return;}
@@ -783,7 +862,7 @@
       const issues=complete?C.validate(next):[];
       if(issues.length)throw new Error(`Check the debtor codes and duplicate records in the accounting files.\n${issues.slice(0,5).join('\n')}`);
       save(next);drafts.clear();completed=false;progressLabel='';
-      recheck=kind==='advice'&&state.bank.length>0&&ready();
+      recheck=recheckAfter&&kind==='advice'&&state.bank.length>0&&ready();
     } finally {
       busy='';render();
     }
@@ -793,6 +872,7 @@
   function showWorkspace(nextMode){
     if(busy)return;
     mode=nextMode;
+    page='main';outletOpen.clear();selected.clear();lastBulk=null;
     try{window.history.replaceState(null,'',isDemo()?'#demo':'#live');}catch{}
     stored=read();
     state=loadWorkspace();
@@ -837,6 +917,8 @@
     const data=button.dataset;
     const handleReceiptError=error=>{const note=$('#receipt-notice');if(!note)return;note.classList.add('warn');note.textContent=error.message;note.hidden=false;};
     try{
+      if(data.outletTemplate!==undefined){outletTemplate();return;}
+      if(data.removeAdvice){removeAdvice(data.removeAdvice).catch(error=>notify(error.message,true));return;}
       if(data.bulk){bulkDecision(data.bulk);return;}
       if(data.bulkClear!==undefined){selected.clear();$('#receipt-list').innerHTML=renderReceiptList();return;}
       if(data.bulkUndo!==undefined){undoBulk();return;}
@@ -844,6 +926,11 @@
       if(data.sheetLink!==undefined&&!isDemo()){configureFinanceSheet();return;}
       if(data.mode!==undefined){showWorkspace(isDemo()?'live':'demo');return;}
       if(data.rail){
+        if(data.rail==='outlets'){
+          if(active)leaveReceipt();
+          page='outlets';exportOpen=false;render();$('#outlet-title')?.focus();return;
+        }
+        if(page==='outlets'){page='main';render();}
         if(data.rail==='review'){
           if(active)$('#receipt-title').focus();
           else beginReview(initialResultView());
@@ -877,7 +964,15 @@
       if(data.result){resultView=data.result;issueFilter='';listMotion=!reducedMotion();$('#results').innerHTML=renderResults();listMotion=false;$('#batch-rail').innerHTML=renderBatchRail('review',exportable().length);$('#results').querySelector(`[data-result="${resultView}"]`).focus();return;}
       if(data.runExisting!==undefined){checkBank().catch(error=>notify(error.message,true));return;}
       if(data.adviceTemplate!==undefined){download('TME-Payment-Advice-Template.csv',C.csv([C.columns.advice]),'text/csv');return;}
-      if(data.receipt){openReceipt(data.receipt);return;}
+      if(data.receipt){
+        if(page==='outlets'){
+          const item=results.find(row=>row.key===data.receipt);
+          page='main';issueFilter='';receiptQuery='';
+          if(item)resultView=isIgnored(item)?'ignored':success(item)?'success':'fail';
+          render();
+        }
+        openReceipt(data.receipt);return;
+      }
       if(data.receiptStep!==undefined&&active){
         const next=reviewQueue[reviewQueue.indexOf(active.key)+Number(data.receiptStep)];
         if(next){if(!state.reviews[active.key]&&!isIgnored(active))rememberReceipt();openReceipt(next);}
@@ -962,6 +1057,7 @@
     if(input.id==='issue-filter'){issueFilter=input.value;$('#receipt-list').innerHTML=renderReceiptList();return;}
     if(!input.dataset.import&&input.id!=='restore')return;
     try {
+      if(input.dataset.import==='advice'&&input.multiple){await importAdviceFiles(input.files);return;}
       if(input.dataset.import){await importSource(input,input.dataset.import);return;}
       if(!input.files[0]||isDemo())return;
       if(input.files[0].size>20_000_000)throw new Error('The backup file is too large.');
@@ -986,10 +1082,24 @@
     try{if(event.target.id==='receipt-form')receiptDecision('approved');else createBatch(event.target);}
     catch(error){if(event.target.id==='receipt-form'){const notice=$('#receipt-notice');notice.classList.add('warn');notice.hidden=false;notice.textContent=error.message;}else notify(error.message,true);}
   });
+  document.addEventListener('dragover',event=>{
+    const zone=event.target.closest?.('#outlet-drop');
+    if(!zone||isDemo()||busy)return;
+    event.preventDefault();zone.classList.add('dragging');
+  });
+  document.addEventListener('dragleave',event=>{event.target.closest?.('#outlet-drop')?.classList.remove('dragging');});
+  document.addEventListener('drop',event=>{
+    const zone=event.target.closest?.('#outlet-drop');
+    if(!zone)return;
+    event.preventDefault();zone.classList.remove('dragging');
+    if(isDemo()||busy)return;
+    importAdviceFiles(event.dataTransfer.files).catch(error=>notify(error.message,true));
+  });
   document.addEventListener('toggle',event=>{
     const detail=event.target;
     if(!detail.isConnected)return;
     if(detail.id==='advanced')extrasOpen=detail.open;
+    if(detail.classList.contains('outlet-row'))detail.open?outletOpen.add(detail.dataset.outlet):outletOpen.delete(detail.dataset.outlet);
     if(detail.id==='batch-files'&&completed&&busy!=='bank')filesOpen=detail.open;
   },true);
   window.addEventListener('storage',event=>{if(event.key===storageKey()){persistError='This batch changed in another tab. Reload this page.';notify(persistError,true);}});
