@@ -369,3 +369,14 @@ body.reviewing .status-note{display:none}
 @keyframes row-out{to{opacity:0;transform:translateX(28px)}}
 .transactions tbody tr.leaving{background:#eef5fd}
 @media(prefers-reduced-motion:reduce){body{transition:none}}
+
+/* Bulk selection */
+.payer-cell{display:flex;align-items:center;gap:10px;min-width:0}
+.payer-cell>button,.payer-cell>span:last-child{min-width:0;flex:1}
+.row-select{flex:none;width:17px;height:17px;margin:0;accent-color:var(--teal);cursor:pointer}
+.row-select-gap{flex:none;width:17px}
+.bulk-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin:0 15px 10px;padding:9px 12px;border:1px solid #cddff4;border-radius:10px;background:#eef5fd;font-size:.86rem;animation:rise .2s var(--ease)}
+.bulk-bar .muted{font-size:.8rem}
+.bulk-bar.done{background:#f3f5f8;border-color:var(--border)}
+.bulk-actions{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap}
+.bulk-actions .button.primary:disabled{opacity:.45}

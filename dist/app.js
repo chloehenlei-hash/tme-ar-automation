@@ -13,7 +13,7 @@
   const sheets=[...accountingSources,'bank','advice'];
   const sourceLabels={debtors:'Debtor List',invoices:'Outstanding Invoice List',credits:'Credit Note',bank:'Bank Statement',advice:'Outlet Details'};
   const statuses={matched:['Invoice matched','good'],suggested:['Possible matches','info'],partial:['Partial payments','warn'],multiple:['Multiple invoices','info'],group:['Group payment','info'],deduction:['Credit note deduction','warn'],advice:['Payment advice needed','warn'],ambiguous:['Ambiguous match','warn'],duplicate:['Possible duplicates','bad'],'invoice-missing':['Invoices missing from outstanding list','warn'],'invoice-date':['Invoice dated after payment','warn'],'amount-mismatch':['Invoice and payment amounts differ','warn'],'outlet-advice':['Outlet allocation needs payment advice','info'],'advice-reference':['Ambiguous payment advice reference','warn'],'advice-document':['Unverified invoice or debtor on payment advice','warn'],'advice-amount':['Payment advice total differs','warn'],'advice-allocation':['Invalid payment advice allocation','warn'],'credit-note':['Unverified credit note','warn'],'non-ar':['Payment gateway or wallet receipts','info'],unmatched:['Payer or invoice not identified','bad'],approved:['Approved','good'],excluded:['Excluded by finance','']};
-  Object.assign(statuses,{'possible-cash-bill':['Possible cash bill','warn'],'likely-or':['Likely already receipted (OR)','info'],'payer-unverified':['Invoice found, payer unverified','warn'],advice:['Invoice allocation unclear','warn'],'non-ar':['Other bank receipts','info'],unmatched:['Payer and invoice unverified','bad']});
+  Object.assign(statuses,{'possible-cash-bill':['Possible cash bill','warn'],'likely-or':['Likely already receipted (OR)','info'],'payer-unverified':['Invoice found, payer unverified','warn'],'invoice-missing':['Customer found · no open invoice','warn'],advice:['Invoice allocation unclear','warn'],'non-ar':['Other bank receipts','info'],unmatched:['Unknown payer','bad']});
   Object.assign(statuses,{approved:['Confirmed','good'],excluded:['Ignored','']});
   const issueOrder=['likely-or','invoice-missing','amount-mismatch','payer-unverified','advice','outlet-advice','partial','invoice-date','advice-reference','advice-document','advice-amount','advice-allocation','credit-note','ambiguous','duplicate','non-ar','unmatched'];
   let filesOpen=false, issueFilter='', receiptQuery='';
@@ -27,6 +27,7 @@
   const drafts=new Map();
   let busy='', progress=0, progressLabel='', completed=Boolean(state.checked), extrasOpen=false;
   let exportOpen=false;
+  let selected=new Set(), lastBulk=null;
   let closeTimer=0, panelMotion='', listMotion=false, revealResults=false, lastCounts=null;
   const reducedMotion=()=>window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   function closePanel(){
@@ -280,6 +281,70 @@
 
   const initialResultView=()=>results.some(item=>!isIgnored(item)&&!success(item))?'fail':'success';
 
+  function canSelect(item){
+    return item.category!=='ignored'&&!state.reviews[item.key]&&!state.batches.some(batch=>batch.keys.includes(item.key));
+  }
+
+  function bulkPlan(){
+    const items=results.filter(item=>selected.has(item.key)&&canSelect(item));
+    const approved=[...accepted];
+    const confirmable=[];
+    for(const item of items){
+      if(!item.allocations.length||item.category==='duplicate')continue;
+      if(C.approvalIssue(item,item.allocations,state,approved))continue;
+      confirmable.push(item);
+      approved.push({key:item.key,allocations:item.allocations});
+    }
+    return {items,confirmable};
+  }
+
+  function updateBulkBar(){
+    const bar=$('#bulk-bar');
+    if(!bar)return;
+    const all=$('[data-select-all]');
+    if(all){const boxes=[...document.querySelectorAll('[data-select]')];all.indeterminate=!all.checked&&boxes.some(box=>box.checked);}
+    if(selected.size){
+      const {items,confirmable}=bulkPlan();
+      const waiting=items.length-confirmable.length;
+      bar.hidden=false;
+      bar.className='bulk-bar';
+      bar.innerHTML=`<strong>${countLabel(items.length,'payment')} selected</strong><span class="muted">${confirmable.length?`${confirmable.length} can be confirmed`:'None can be confirmed yet'}${waiting?` · ${waiting} need${waiting===1?'s':''} an invoice first`:''}</span><span class="bulk-actions"><button type="button" class="button primary small" data-bulk="approved" ${confirmable.length?'':'disabled'}>Confirm ${confirmable.length||''}</button><button type="button" class="button secondary small" data-bulk="excluded">Ignore ${items.length}</button><button type="button" class="text-button" data-bulk-clear>Clear</button></span>`;
+    }else if(lastBulk){
+      bar.hidden=false;
+      bar.className='bulk-bar done';
+      bar.innerHTML=`<strong>${escape(lastBulk.message)}</strong><span class="bulk-actions"><button type="button" class="button secondary small" data-bulk-undo>Undo</button><button type="button" class="text-button" data-bulk-dismiss>Dismiss</button></span>`;
+    }else{bar.hidden=true;bar.innerHTML='';}
+  }
+
+  function bulkDecision(status){
+    const {items,confirmable}=bulkPlan();
+    const chosen=status==='approved'?confirmable:items;
+    if(!chosen.length)return;
+    const reviews={...state.reviews}, at=stamp();
+    for(const item of chosen)reviews[item.key]={status,allocations:status==='approved'?item.allocations:[],reason:status==='approved'?'Bulk confirmed':'Bulk ignored',at};
+    const deferred={...state.deferred};
+    for(const item of chosen)delete deferred[item.key];
+    if(active&&chosen.some(item=>item.key===active.key)){closePanel();active=null;}
+    const before=rowPositions();
+    save({...state,reviews,deferred});
+    selected.clear();
+    lastBulk={keys:chosen.map(item=>item.key),message:`${countLabel(chosen.length,'payment')} ${status==='approved'?'confirmed':'ignored'}.`};
+    const listOffset=$('.transaction-list')?.scrollTop??0;
+    render();
+    if($('.transaction-list'))$('.transaction-list').scrollTop=listOffset;
+    slideRows(before);
+  }
+
+  function undoBulk(){
+    if(!lastBulk)return;
+    const reviews={...state.reviews};
+    for(const key of lastBulk.keys)if(!state.batches.some(batch=>batch.keys.includes(key)))delete reviews[key];
+    lastBulk=null;
+    save({...state,reviews});
+    render();
+    notify('Bulk action undone.');
+  }
+
   function renderStatusCards(sets){
     const total=list=>money(C.sum(list.map(item=>item.bank.amount)));
     const toConfirm=sets.success.filter(item=>!state.reviews[item.key]).length;
@@ -304,6 +369,7 @@
       <div class="status-cards" role="group" aria-label="Receipt status">${renderStatusCards(sets)}</div>
       <div class="transaction-toolbar">
       <div class="result-tools"><input type="search" id="receipt-search" aria-label="Search receipts" placeholder="Search" value="${escape(receiptQuery)}">${resultView==='fail'?`<select id="issue-filter" aria-label="Review reason"><option value="">All reasons</option>${[...new Set([...issueOrder,...issueCounts.keys()])].filter(key=>issueCounts.has(key)).map(key=>`<option value="${key}" ${issueFilter===key?'selected':''}>${escape(statuses[key]?.[0]??key)} (${issueCounts.get(key)})</option>`).join('')}</select>`:''}</div></div>
+      <div id="bulk-bar" class="bulk-bar" hidden></div>
       <div id="receipt-list" class="${listMotion?'list-enter':''}">${renderReceiptList(sets[resultView])}</div></section>`;
   }
 
@@ -331,15 +397,19 @@
   function renderReceiptList(items=resultSets()[resultView]){
     const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
     const rows=visibleReceipts(items);
+    const selectable=rows.filter(canSelect);
+    for(const key of [...selected])if(!selectable.some(item=>item.key===key))selected.delete(key);
+    const allSelected=selectable.length>0&&selectable.every(item=>selected.has(item.key));
+    queueMicrotask(updateBulkBar);
     if(!rows.length)return `<div class="empty">${resultView==='fail'&&!items.length?'All reviews complete.':'No matching receipts.'}</div>`;
-    return `<div class="result-list transaction-list"><table class="ledger transactions"><thead><tr><th scope="col">Date</th><th scope="col">Payer</th><th scope="col" class="money">Received</th><th scope="col" class="money">Difference</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead><tbody>${rows.map(item=>{
+    return `<div class="result-list transaction-list"><table class="ledger transactions"><thead><tr><th scope="col">Date</th><th scope="col" class="payer-head"><span class="payer-cell">${selectable.length?`<input type="checkbox" class="row-select" data-select-all aria-label="Select all ${selectable.length} shown" ${allSelected?"checked":""}>`:""}<span>Payer</span></span></th><th scope="col" class="money">Received</th><th scope="col" class="money">Difference</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead><tbody>${rows.map(item=>{
       const review=state.reviews[item.key];
-      const brief={'likely-or':'Likely OR','invoice-missing':'Invoice not found','amount-mismatch':'Amount differs','payer-unverified':'Payer unverified','outlet-advice':'Need payment advice',advice:'Allocation unclear',unmatched:'Unidentified'};
+      const brief={'likely-or':'Likely OR','invoice-missing':'Customer found · no open invoice','amount-mismatch':'Amount differs','payer-unverified':'Payer unverified','outlet-advice':'Need payment advice',advice:'Allocation unclear',unmatched:'Unknown payer'};
       const status=item.category==='ignored'?`<span class="chip">${escape(item.reason.replace(' payout skipped.',''))}</span>`:review?chip(review.status):success(item)?'<span class="chip info">To confirm</span>':brief[item.category]?`<span class="chip ${statuses[item.category][1]}">${escape(brief[item.category])}</span>`:chip(item.category);
       const label=payerLabel(item,debtors);
       const compared=receiptComparison(item);
       const difference=compared==null?'—':money(item.bank.amount-compared);
-      return `<tr data-receipt="${item.key}" ${active?.key===item.key?'class="is-active" aria-current="true"':''}><td class="date">${displayDate(item.bank.date)}</td><td class="payer"><button type="button" data-receipt="${item.key}" aria-label="View receipt for ${escape(label)}" title="${escape(label)}">${escape(label)}</button></td><td class="money">${money(item.bank.amount)}</td><td class="money ${compared!=null&&compared!==item.bank.amount?'variance':''}">${difference}</td><td>${status}</td><td class="row-arrow" aria-hidden="true">›</td></tr>`;
+      return `<tr data-receipt="${item.key}" ${active?.key===item.key?'class="is-active" aria-current="true"':''}><td class="date">${displayDate(item.bank.date)}</td><td class="payer"><span class="payer-cell">${canSelect(item)?`<input type="checkbox" class="row-select" data-select="${item.key}" aria-label="Select ${escape(label)}" ${selected.has(item.key)?"checked":""}>`:'<span class="row-select-gap"></span>'}<button type="button" data-receipt="${item.key}" aria-label="View receipt for ${escape(label)}" title="${escape(label)}">${escape(label)}</button></span></td><td class="money">${money(item.bank.amount)}</td><td class="money ${compared!=null&&compared!==item.bank.amount?'variance':''}">${difference}</td><td>${status}</td><td class="row-arrow" aria-hidden="true">›</td></tr>`;
     }).join('')}</tbody></table></div>`;
   }
 
@@ -761,11 +831,16 @@
   }
 
   document.addEventListener('click',event=>{
+    if(event.target.closest('.row-select'))return;
     const button=event.target.closest('button, tr[data-receipt]');
     if(!button)return;
     const data=button.dataset;
     const handleReceiptError=error=>{const note=$('#receipt-notice');if(!note)return;note.classList.add('warn');note.textContent=error.message;note.hidden=false;};
     try{
+      if(data.bulk){bulkDecision(data.bulk);return;}
+      if(data.bulkClear!==undefined){selected.clear();$('#receipt-list').innerHTML=renderReceiptList();return;}
+      if(data.bulkUndo!==undefined){undoBulk();return;}
+      if(data.bulkDismiss!==undefined){lastBulk=null;updateBulkBar();return;}
       if(data.sheetLink!==undefined&&!isDemo()){configureFinanceSheet();return;}
       if(data.mode!==undefined){showWorkspace(isDemo()?'live':'demo');return;}
       if(data.rail){
@@ -882,6 +957,8 @@
       if(editorOpen){renderReceipt();$(`[data-candidate="${input.dataset.candidate}"]`)?.focus();}else updateDraftBalance();
       return;
     }
+    if(input.dataset.select!==undefined){input.checked?selected.add(input.dataset.select):selected.delete(input.dataset.select);lastBulk=null;const all=$('[data-select-all]');if(all){const boxes=[...document.querySelectorAll('[data-select]')];all.checked=boxes.length>0&&boxes.every(box=>box.checked);all.indeterminate=!all.checked&&boxes.some(box=>box.checked);}updateBulkBar();return;}
+    if(input.dataset.selectAll!==undefined){for(const box of document.querySelectorAll('[data-select]')){box.checked=input.checked;input.checked?selected.add(box.dataset.select):selected.delete(box.dataset.select);}lastBulk=null;updateBulkBar();return;}
     if(input.id==='issue-filter'){issueFilter=input.value;$('#receipt-list').innerHTML=renderReceiptList();return;}
     if(!input.dataset.import&&input.id!=='restore')return;
     try {
