@@ -42,3 +42,9 @@
 - Added `PROJECT_HANDOVER.md`, `AGENTS.md`, `.gitignore`, a dependency-free static preview server and a synthetic regression suite. Preserved and adapted the optional desktop extraction tools under `tools/local/`.
 - Verified `node --test` with Node.js 24. All eight checks passed. They cover static assets, the three-outlet sample, invoice/bank checks, skipped payment channels, supported PDF shapes and the test XLS container.
 - The target repository is Private under `dshrui`. At preparation time the GitHub connector had no repository creation operation and the target repository was absent. Codex Cloud listed a runnable default environment with no repositories attached. Production Sites and finance services are outside this migration.
+
+## Current UI for private GitHub review
+
+- Added the batch rail, contextual start action, full-width desktop table and action-based receipt reviewer. The reviewer can suggest partial payment where a verified payer has one referenced invoice. Review later stores a draft, and the export section presents both eligible test receipts and confirmed receipts on hold.
+- Preserved the existing browser-local finance sheet setting and synthetic demo. The standalone containing the original finance batch stays outside the repository.
+- Verify with `node --test`; open `dist/index.html` for the synthetic Demo.

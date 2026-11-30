@@ -16,11 +16,16 @@
 <body>
   <main class="workspace">
     <header class="masthead">
-      <div><div class="brand"><span aria-hidden="true">T</span> TME Finance</div><h1>Receipt Reconciliation</h1></div>
+      <div><div class="brand"><span aria-hidden="true">T</span> TME Finance <strong id="workspace-mode"></strong></div><h1>Reconciliation</h1></div>
       <div class="actions"><button type="button" data-mode class="button secondary">Open Live Batch</button><button type="button" id="new-batch" data-new-batch class="button secondary" hidden>Start New Batch</button></div>
     </header>
-    <div id="notice" role="status" aria-live="polite" hidden></div>
-    <div id="screen"></div>
+    <div class="workspace-grid">
+      <div id="batch-rail"></div>
+      <div class="workspace-content">
+        <div id="notice" role="status" aria-live="polite" hidden></div>
+        <div id="screen"></div>
+      </div>
+    </div>
   </main>
   <dialog id="receipt-dialog" aria-labelledby="receipt-title"><form id="receipt-form"></form></dialog>
 </body>

@@ -20,6 +20,7 @@
   function ignoredChannel(receipt){
     const memo=wraps(memoText(receipt.memo));
     if(/\bGRAB\s*MART\b/.test(memo))return 'GrabMart';
+    if(/\b(?:GRAB\s*PAY|GPAY NETWORK)\b/.test(memo))return 'GrabPay';
     if(/\b(?:TOUCH\s*(?:(?:N|AND)\s*)?GO|TNG\s+DIGITAL)\b/.test(memo))return 'Touch ’n Go';
     return '';
   }
@@ -219,7 +220,34 @@
       if (!exactIndex.has(key)) exactIndex.set(key, []);
       exactIndex.get(key).push(item);
     }
-    const names = data.debtors.map(item => [norm(item.name).replace(/\b(?:SDN BHD|BERHAD|ENTERPRISE)\b$/,'').trim(),item]).filter(([name]) => name.length >= 8);
+    const legal = /\b(?:SDN\s*BHD|SENDIRIAN BERHAD|BERHAD|BHD|PLT|ENTERPRISE|S B)\b/;
+    const payerText = value => norm(value.replace(/(?<=[A-Z])(?=\d)/gi,' '));
+    const names = data.debtors.flatMap(debtor=>{
+      const full=payerText(debtor.name), suffix=legal.exec(full);
+      const base=suffix?full.slice(0,suffix.index).trim():payerText(debtor.name.split('(')[0]);
+      return [...new Set([full,base,...[...debtor.name.matchAll(/\(([^)]+)\)/g)].map(match=>payerText(match[1]))])]
+        .filter(name=>name.replaceAll(' ','').length>=5).map(name=>({name,base,code:debtor.code}));
+    });
+    for(const alias of data.payerAliases??[]){
+      if(typeof alias?.text!=='string'||!data.debtors.some(debtor=>debtor.code===alias.code))continue;
+      const name=payerText(alias.text);
+      if(name.length>=6)names.push({name,base:name,code:alias.code});
+    }
+    const dated=(item,row)=>!item.date||item.date<=row.date;
+    const bankBody=value=>clean(value).replace(/^.*?\bNO:\s*\d{6}/i,'').replace(/^IMEPS\d+\s+\d{5}/i,'').replace(/^X+\d{4}\s*/i,'').trim();
+    const payerCodes=body=>{
+      const text=payerText(body.replace(/(?<=[a-z])TME(?=[ -]*\d{2}[ -]*\d{6})/ig,' TME'));
+      const found=names.filter(({name})=>text===name||text.startsWith(`${name} `));
+      const length=Math.max(0,...found.map(({name})=>name.length));
+      const closest=found.filter(({name})=>name.length===length);
+      const bases=new Set(closest.filter(({name,base})=>name===base||legal.test(name)&&name===`${base} ${legal.exec(name)[0]}`).map(({base})=>base));
+      return [...new Set([...closest,...names.filter(({base})=>bases.has(base))].map(({code})=>code))];
+    };
+    const byAmount=new Map();
+    for(const item of invoices){
+      if(!byAmount.has(item.outstanding))byAmount.set(item.outstanding,[]);
+      byAmount.get(item.outstanding).push(item);
+    }
     const bankCounts = new Map();
     for (const row of data.bank) { const key = bankDuplicateKey(row); bankCounts.set(key, (bankCounts.get(key) ?? 0) + 1); }
     const adviceGroups = new Map();
@@ -237,9 +265,9 @@
       collections.get(key).push(check.allocations);
     }
     const allocation = (item, cash) => ({key:invoiceKey(item),cash,deduction:0,credit:''});
-    return data.bank.map(row => {
+    const results = data.bank.map(row => {
       const key = bankKey(row), memo = wraps(memoText(row.memo));
-      const result = (category, reason, allocations=[]) => ({key,bank:row,category,reason,allocations});
+      const result = (category, reason, allocations=[], evidence={}) => ({key,bank:row,category,reason,allocations,...evidence});
       const channel=ignoredChannel(row);
       if(channel)return result('ignored',`${channel} payout skipped.`);
       if (bankCounts.get(bankDuplicateKey(row)) > 1) return result('duplicate','Same receipt appears more than once. Verify each reference against the bank.');
@@ -269,29 +297,105 @@
         const codes = new Set(adjusted.map(line => line.key.split('|')[1]));
         return result(codes.size>1?'group':adjusted.some(line=>line.deduction)?'deduction':'matched','Payment advice and bank credit reconcile.',adjusted);
       }
-      if (/\bGPAY NETWORK\b/.test(memo)) return result('non-ar','Payment gateway receipt. Review separately.');
-      const standardRefs=tmeReferences(row.memo);
+      const body=bankBody(row.memo);
+      if (/\bDEP-MERCHANT PYMT\b/i.test(row.memo)) return result('non-ar','Card merchant settlement. Review separately.');
+      if (/\bTME RENT\b|(?:\b|BHD)rental nov\b|\bTME\s*TRANSFER\b/i.test(body)) return result('non-ar','Rent or account transfer. Review separately.');
+      const codes=payerCodes(body);
+      const open=invoices.filter(item=>codes.includes(item.code)&&dated(item,row));
+      const evidence={payerCodes:codes,openCount:open.length};
+      if (/\bAEON\b/.test(memo)) return result('outlet-advice','AEON payment. Upload its advice to check each outlet invoice and the combined bank total.',[],evidence);
+      const standardRefs=tmeReferences(codes.length?row.memo.replace(/TIME(?=[ -]*\d{2}[ -]*\d{6})/ig,'TME'):row.memo);
+      if (codes.length) {
+        const year=row.date.slice(2,4);
+        for(const match of body.matchAll(/(?<!\d)(?:(\d{2})-?)?(0?[78]\d{4})(?!\d)/g)) {
+          const ref=`TME ${match[1]??year} ${match[2].padStart(6,'0')}`;
+          const ledgerItems=exactIndex.get(ref)??[];
+          if(!standardRefs.includes(ref)&&(ledgerItems.some(item=>codes.includes(item.code))||!ledgerItems.length&&match[2].startsWith('0')&&(!match[1]||match[1]===year)))standardRefs.push(ref);
+        }
+      }
       const missingRefs=standardRefs.filter(ref=>!exactIndex.has(ref));
       const standardSet=new Set(standardRefs);
       const refs = [...exactIndex.entries()].filter(([ref]) => standardSet.has(ref) || /\d/.test(ref) && ref.replaceAll(' ','').length >= 6 && memo.includes(` ${ref} `));
       if (refs.some(([,items])=>items.length !== 1)) return result('ambiguous','An invoice reference appears under multiple documents.');
       const direct = refs.map(([,items]) => items[0]);
-      if (direct.length) {
-        if (missingRefs.length) return result('invoice-missing','One or more referenced invoices are missing from the outstanding list.');
-        if (direct.some(item=>item.date && item.date>row.date)) return result('invoice-date','A referenced invoice is dated after the bank receipt.');
-        const outstanding = sum(direct.map(item=>item.outstanding));
-        if (direct.length===1 && row.amount <= outstanding) return result(row.amount===outstanding?'matched':'partial',row.amount===outstanding?'Invoice reference and amount agree.':'Invoice reference found. Receipt is smaller than outstanding.',[allocation(direct[0],row.amount)]);
-        if (direct.length>1 && outstanding===row.amount) return result(new Set(direct.map(item=>item.code)).size>1?'group':'multiple','All referenced documents reconcile to the receipt.',direct.map(item=>allocation(item,item.outstanding)));
-        return result('amount-mismatch','The referenced invoice balances differ from the bank receipt.');
+      if (missingRefs.length) {
+        const missing=missingRefs.map(ref=>ref.replaceAll(' ','-')).join(', ');
+        return codes.length?result('likely-or',`Likely already receipted (OR). ${missing} is absent from the outstanding list.`,[],evidence)
+          :result('unmatched',`Payer could not be verified and ${missing} is absent from the outstanding list.`);
       }
-      if (/\bAEON\b/.test(memo)) return result('outlet-advice','AEON is the group payer. Upload payment advice with invoice numbers or DebtorCodes to identify the outlets.');
-      const named = names.filter(([name]) => memo.includes(` ${name} `));
-      const namedMatches = invoices.filter(item=>item.outstanding===row.amount && (!item.date || item.date<=row.date) && named.some(([,debtor])=>debtor.code===item.code));
-      if (namedMatches.length===1) return result('suggested','Debtor name and amount agree. Verify the payer and invoice.',[allocation(namedMatches[0],row.amount)]);
-      if (missingRefs.length) return result('invoice-missing','The referenced invoice was not found in the MYR outstanding list.');
-      if (named.length) return result('advice','Payer identified. Upload payment advice or select the correct invoices.');
-      return result('unmatched','No reliable invoice or debtor reference was found.');
+      if (direct.length) {
+        const details={...evidence,candidates:direct};
+        if (direct.some(item=>!dated(item,row))) return result('invoice-date','A referenced invoice is dated after the bank receipt.',[],details);
+        const outstanding = sum(direct.map(item=>item.outstanding));
+        if (codes.length && !direct.every(item=>codes.includes(item.code))) return result('payer-unverified','Invoice found, but it belongs to a different debtor account.',[],{...details,compared:outstanding});
+        if (!codes.length) {
+          const possible=direct.length===1&&direct[0].date&&outstanding===row.amount?direct:[];
+          return result('payer-unverified','Invoice found. The bank payer could not be verified in the Debtor List.',[],{...details,compared:outstanding,amountOnly:possible});
+        }
+        if (outstanding===row.amount) return result(direct.length===1?'matched':new Set(direct.map(item=>item.code)).size>1?'group':'multiple','Payer, invoice reference and amount agree.',direct.map(item=>allocation(item,item.outstanding)),details);
+        return result('amount-mismatch','Referenced invoices differ from the receipt. Check Credit Note, partial payment or another invoice.',[],{...details,compared:outstanding,referenceMatched:true});
+      }
+      if (!codes.length) return result('unmatched','Payer and invoice could not be verified.',[],{amountOnly:(byAmount.get(row.amount)??[]).filter(item=>item.kind==='IN'&&item.date&&dated(item,row))});
+      if (!open.length) return result('invoice-missing',invoices.some(item=>codes.includes(item.code))?'Debtor found. Its open documents are dated after the receipt.':'Debtor found. No unpaid document is listed.',[],evidence);
+      return result('advice','Payer found. Invoice allocation is pending.',[],{...evidence,open});
     });
+
+    const reserved=new Set(results.flatMap(row=>row.allocations.map(line=>line.key)));
+    const unallocated=item=>!reserved.has(invoiceKey(item));
+    const rm=amount=>`RM ${(amount/100).toLocaleString('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+    function choices(row) {
+      const open=row.open.filter(unallocated);
+      const exact=open.filter(item=>item.outstanding===row.bank.amount);
+      if(exact.length)return exact.map(item=>[item]);
+      if(row.payerCodes.length!==1||open.length>160)return [];
+      const pairs=[];
+      for(let i=0;i<open.length;i++)for(let j=i+1;j<open.length;j++){
+        if(open[i].outstanding+open[j].outstanding===row.bank.amount)pairs.push([open[i],open[j]]);
+      }
+      return pairs;
+    }
+    function accept(proposals, unknown=false){
+      const claims=new Map();
+      for(const [,sets] of proposals)for(const item of sets[0]?.filter(item=>sets.every(set=>set.includes(item)))??[]){
+        const key=invoiceKey(item);claims.set(key,(claims.get(key)??0)+1);
+      }
+      let count=0;
+      for(const [row,sets] of proposals)if(sets.length===1&&sets[0].every(item=>claims.get(invoiceKey(item))===1)){
+        const items=sets[0];
+        for(const item of items)reserved.add(invoiceKey(item));
+        row.category=unknown?'possible-cash-bill':items.length===1?'matched':'multiple';
+        row.reason=unknown?'Bank payer not found in the Debtor List. Amount and invoice date agree. Possible cash bill.':'Verified payer and invoice total agree. No invoice reference needed.';
+        row.allocations=items.map(item=>allocation(item,item.outstanding));
+        row.candidates=items;
+        row.compared=row.bank.amount;
+        count++;
+      }
+      return count;
+    }
+    while(accept(results.filter(row=>row.category==='advice'&&row.open).map(row=>[row,choices(row)]))){}
+    for(const row of results.filter(row=>row.amountOnly?.length)) row.candidates=row.amountOnly.filter(unallocated);
+    accept(results.filter(row=>row.amountOnly?.length).map(row=>[row,row.candidates.map(item=>[item])]),true);
+    for(const row of results.filter(row=>row.category==='advice'&&row.open)){
+      const sets=choices(row);
+      const candidates=[...new Set(sets.flat())];
+      if(candidates.length){
+        row.candidates=candidates;
+        row.compared=row.bank.amount;
+        const equal=candidates.every(item=>item.outstanding===candidates[0].outstanding);
+        const count=row.bank.amount/candidates[0].outstanding;
+        row.reason=equal&&Number.isInteger(count)&&candidates.length>count?`${candidates.length} unpaid invoices of ${rm(candidates[0].outstanding)} each. Received ${rm(row.bank.amount)}, enough for ${count}. Which invoices were paid is unconfirmed.`:'More than one allocation is possible or another receipt claims the same invoice.';
+      }else if(row.payerCodes.length===1){
+        row.category='amount-mismatch';
+        row.candidates=row.open.filter(unallocated).sort((a,b)=>Math.abs(a.outstanding-row.bank.amount)-Math.abs(b.outstanding-row.bank.amount)).slice(0,3);
+        row.compared=row.candidates[0]?.outstanding;
+        row.reason=row.candidates.length?'No exact allocation found. Check Credit Note, partial payment or a combined payment.':'The debtor’s unpaid invoices are already matched to other receipts.';
+      }else{
+        row.category='outlet-advice';
+        row.reason='Payer has related accounts. Payment Advice is needed to allocate this receipt.';
+      }
+    }
+    for (const row of results){delete row.open;delete row.amountOnly;}
+    return results;
   }
 
   function approvalIssue(result, chosen, data, accepted) {

@@ -13,15 +13,20 @@
   const sheets=[...accountingSources,'bank','advice'];
   const sourceLabels={debtors:'Debtor List',invoices:'Outstanding Invoice List',credits:'Credit Note',bank:'Bank Statement',advice:'Payment Advice'};
   const statuses={matched:['Invoice matched','good'],suggested:['Possible matches','info'],partial:['Partial payments','warn'],multiple:['Multiple invoices','info'],group:['Group payment','info'],deduction:['Credit note deduction','warn'],advice:['Payment advice needed','warn'],ambiguous:['Ambiguous match','warn'],duplicate:['Possible duplicates','bad'],'invoice-missing':['Invoices missing from outstanding list','warn'],'invoice-date':['Invoice dated after payment','warn'],'amount-mismatch':['Invoice and payment amounts differ','warn'],'outlet-advice':['Outlet allocation needs payment advice','info'],'advice-reference':['Ambiguous payment advice reference','warn'],'advice-document':['Unverified invoice or debtor on payment advice','warn'],'advice-amount':['Payment advice total differs','warn'],'advice-allocation':['Invalid payment advice allocation','warn'],'credit-note':['Unverified credit note','warn'],'non-ar':['Payment gateway or wallet receipts','info'],unmatched:['Payer or invoice not identified','bad'],approved:['Approved','good'],excluded:['Excluded by finance','']};
-  const issueOrder=['suggested','outlet-advice','advice','invoice-missing','amount-mismatch','partial','invoice-date','advice-reference','advice-document','advice-amount','advice-allocation','credit-note','ambiguous','duplicate','non-ar','unmatched','excluded'];
-  const openIssues=new Set(['suggested']);
-  const current=()=>({format:1,debtors:[],invoices:[],credits:[],bank:[],advice:[],collections:[],reviews:{},batches:[],source:'',uploads:{},checked:false});
+  Object.assign(statuses,{'possible-cash-bill':['Possible cash bill','warn'],'likely-or':['Likely already receipted (OR)','info'],'payer-unverified':['Invoice found, payer unverified','warn'],advice:['Invoice allocation unclear','warn'],'non-ar':['Other bank receipts','info'],unmatched:['Payer and invoice unverified','bad']});
+  Object.assign(statuses,{approved:['Confirmed','good'],excluded:['Ignored','']});
+  const issueOrder=['likely-or','invoice-missing','amount-mismatch','payer-unverified','advice','outlet-advice','partial','invoice-date','advice-reference','advice-document','advice-amount','advice-allocation','credit-note','ambiguous','duplicate','non-ar','unmatched'];
+  let filesOpen=false, issueFilter='', receiptQuery='';
+  const current=()=>({format:1,debtors:[],invoices:[],credits:[],bank:[],advice:[],collections:[],reviews:{},deferred:{},batches:[],source:'',uploads:{},checked:false});
   const read=()=>{try{return localStorage.getItem(storageKey());}catch{return null;}};
   let stored=read(), bootstrap=null;
   try{bootstrap=JSON.parse(document.getElementById('private-data')?.textContent||'null');}catch{}
   let state=loadWorkspace();
   let results=[], accepted=[], resultView='success', active=null, working=[], currentBatch='', persistError='';
+  let reviewQueue=[], editorOpen=false, draftNote='', receiptChoice='', partialOffer=null;
+  const drafts=new Map();
   let busy='', progress=0, progressLabel='', completed=Boolean(state.checked), extrasOpen=false;
+  let exportOpen=false;
   const $=selector=>document.querySelector(selector);
   const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const currency=new Intl.NumberFormat('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -29,6 +34,10 @@
   const money=amount=>'RM '+currency.format(amount/100);
   const amount=amount=>(amount/100).toFixed(2);
   const displayDate=date=>date ? date.split('-').reverse().join('/') : '—';
+  const receiptDate=value=>{
+    const date=new Date(value+'T00:00:00Z');
+    return Number.isFinite(date.getTime())?new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(date):displayDate(value);
+  };
   const stamp=()=>new Date().toISOString();
   const prettyStamp=value=>value ? new Intl.DateTimeFormat('en-MY',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kuala_Lumpur'}).format(new Date(value)) : '—';
 
@@ -60,6 +69,7 @@
       if(!isDemo()&&next.source==='Recovered TME documents'&&initial.collections?.length){
         const present=new Set(next.collections.map(doc=>doc.id));
         next.collections=[...next.collections,...initial.collections.filter(doc=>!present.has(doc.id))];
+        next.payerAliases=initial.payerAliases;
       }
       return next;
     }
@@ -68,7 +78,7 @@
 
   function decode(input) {
     if(input?.format!==1 || !sheets.every(kind=>Array.isArray(input[kind]) && input[kind].length<=40000)) throw new Error('This is not a TME workspace backup');
-    const next={...current(),...input,reviews:input.reviews??{},batches:input.batches??[],uploads:{...input.uploads}};
+    const next={...current(),...input,reviews:input.reviews??{},deferred:input.deferred??{},batches:input.batches??[],uploads:{...input.uploads}};
     if(!Array.isArray(next.collections)||next.collections.some(doc=>!Array.isArray(doc.lines)))throw new Error('Invalid Collection Advice data.');
     for (const kind of sheets) if (next[kind].length && !next.uploads[kind]) next.uploads[kind]='Previously loaded data';
     if (next.source!=='Recovered TME documents'||next.bankNameCorrected) return next;
@@ -81,6 +91,7 @@
       return fixed;
     });
     next.reviews=Object.fromEntries(Object.entries(next.reviews).map(([key,review])=>[keys.get(key)??key,review]));
+    next.deferred=Object.fromEntries(Object.entries(next.deferred).map(([key,draft])=>[keys.get(key)??key,draft]));
     next.batches=next.batches.map(batch=>({...batch,keys:batch.keys.map(key=>keys.get(key)??key)}));
     return next;
   }
@@ -117,107 +128,184 @@
   const sourceFormat={debtors:'.gz,.xlsx,.csv,.tsv',invoices:'.gz,.xlsx,.csv,.tsv',credits:'.xlsx,.csv,.tsv',bank:'.pdf,.xlsx,.csv,.tsv',advice:'.pdf,.xlsx,.csv,.tsv'};
   const reviewLocked=()=>Object.keys(state.reviews).length>0;
 
-  function fileButton(kind, text, disabled, primary=false){
+  function fileButton(kind, text, disabled){
     const label=text==='Upload'||text==='Replace'?`${text} ${sourceLabels[kind]}`:text;
-    return `<label class="file ${disabled?'disabled':''}"><span class="button ${primary?'primary':'secondary'}">${text}</span><input type="file" data-import="${kind}" aria-label="${label}" accept="${sourceFormat[kind]}" ${disabled?'disabled':''}></label>`;
+    return `<label class="file ${disabled?'disabled':''}"><span class="button secondary">${text}</span><input type="file" data-import="${kind}" aria-label="${label}" accept="${sourceFormat[kind]}" ${disabled?'disabled':''}></label>`;
+  }
+
+  function renderNextStep(showResults, unlocked, exportCount){
+    let title, label, step, kind;
+    if(busy){
+      title=busy==='bank'?'Checking payments…':'Reading file…';
+    }else if(!unlocked){
+      kind=required.find(key=>!state.uploads[key]);
+      title=kind?`Upload the ${sourceLabels[kind]}`:'Check your accounting files';
+      label=kind?'Choose file':'View files';
+      step='files';
+    }else if(!showResults){
+      const loaded=isDemo()||state.bank.length>0;
+      title=loaded?'Check your bank payments':'Upload the bank statement';
+      label=loaded?'Check payments':'Choose file';
+      step=loaded?'check':'files';
+      kind=loaded?'':'bank';
+    }else{
+      const sets=resultSets();
+      const pending=sets.success.filter(item=>!state.reviews[item.key]).length;
+      if(sets.fail.length){
+        title=`${countLabel(sets.fail.length,'payment')} to review`;
+        label='Start review';step='fail';
+      }else if(pending){
+        title=`${pending.toLocaleString('en-MY')} ${pending===1?'match':'matches'} to confirm`;
+        label='Confirm matches';step='success';
+      }else if(exportCount){
+        title=`${countLabel(exportCount,'receipt')} ready for OR export`;
+        label='Review export';step='export';
+      }else{
+        title='Review complete';
+      }
+    }
+    return `<section class="next-step" aria-labelledby="next-step-title"><h2 id="next-step-title">${escape(title)}</h2>${step?`<button type="button" class="button primary" data-next-step="${step}" ${kind?`data-file-kind="${kind}"`:''}>${label}</button>`:''}</section>`;
+  }
+
+  function renderBatchRail(stage, exportCount){
+    const filesReady=completed&&state.checked;
+    const sets=resultSets();
+    const pending=sets.success.filter(item=>!state.reviews[item.key]).length;
+    const remaining=resultView==='success'?pending:sets.fail.length||pending;
+    return `<nav class="batch-rail" aria-label="Batch workflow">
+      <h2>Batch</h2><ol>
+      <li class="${filesReady?'done':''}"><button type="button" data-rail="files" ${stage==='files'?'aria-current="step"':''}><span class="rail-marker" aria-hidden="true">${filesReady?'✓':''}</span><span>${filesReady?'Files ready':'Batch files'}</span></button></li>
+      <li><button type="button" data-rail="review" ${stage==='review'?'aria-current="step"':''} ${filesReady?'':'disabled'}><span class="rail-marker" aria-hidden="true"></span><span>Review payments<small>${remaining} remaining</small></span></button></li>
+      <li><button type="button" data-rail="export" ${stage==='export'?'aria-current="step"':''} ${filesReady?'':'disabled'}><span class="rail-marker" aria-hidden="true"></span><span>OR Export<small>${countLabel(exportCount,'receipt')} ready</small></span></button></li>
+      </ol><button type="button" class="text-button" data-rail="payments" ${filesReady?'':'disabled'}>View all payments</button>
+    </nav>`;
   }
 
   function render(){
     if($('#advanced')?.open)extrasOpen=true;
     const count=required.filter(kind=>state.uploads[kind]).length;
     const unlocked=ready();
+    const collapsed=completed&&unlocked&&busy!=='bank'&&state.bank.length>0;
+    const showResults=completed&&state.checked&&busy!=='bank';
+    const exportReady=showResults?exportable():[];
+    const railStage=!showResults?'files':exportOpen?'export':'review';
+    $('#batch-rail').innerHTML=renderBatchRail(railStage,exportReady.length);
     const hasArchive=Object.values(state.uploads).some(Boolean)||state.batches.length;
     const newButton=$('#new-batch');
     newButton.hidden=!hasArchive;
     newButton.disabled=Boolean(busy);
     newButton.textContent=isDemo()?'Reset Demo':'Start New Batch';
     const modeButton=$('[data-mode]');
+    $('#workspace-mode').textContent=isDemo()?'Demo':'Live batch';
     modeButton.textContent=isDemo()?'Open Live Batch':'Back to Demo';
     modeButton.disabled=Boolean(busy);
-    $('#screen').innerHTML=`${isDemo()?'<div class="demo-banner"><strong>Demo mode</strong><span>Sample data is loaded. Explore the checks, reviews and export.</span></div>':''}
-      <section class="panel" aria-labelledby="source-title"><div class="panel-head"><span class="step" aria-hidden="true">1</span><h2 id="source-title">${isDemo()?'Accounting files':'Upload accounting files'}</h2><span class="counter">${isDemo()?'Sample files loaded':`${count} of ${required.length} required files uploaded`}</span></div><div class="panel-body">
+    const fileKinds=[...required,'bank',...(state.uploads.credits?['credits']:[])];
+    const shortFiles={debtors:'Debtors',invoices:'Invoices',bank:'Bank',credits:'Credit notes'};
+    $('#screen').innerHTML=`${renderNextStep(showResults,unlocked,exportReady.length)}
+    <details class="file-panel" id="batch-files" ${!collapsed||filesOpen?'open':''}><summary><span class="file-heading">Batch files</span><span class="file-pills">${fileKinds.map(kind=>`<span class="file-pill ${state.uploads[kind]?'loaded':''}" title="${escape(state.uploads[kind]??sourceLabels[kind])}">${state.uploads[kind]?'✓ ':''}${shortFiles[kind]}</span>`).join('')}</span><span class="file-chevron" aria-hidden="true">⌄</span></summary><div class="file-content">
+      <section class="panel" aria-labelledby="source-title"><div class="panel-head"><h2 id="source-title">${isDemo()?'Accounting files':'Upload accounting files'}</h2><span class="counter">${isDemo()?'Sample data':`${count} of ${required.length} required files uploaded`}</span></div><div class="panel-body">
       <div class="source-line">${accountingSources.map(kind=>{
         const loaded=state.uploads[kind];
         const optional=kind==='credits';
         return `<div class="source ${loaded?'done':''}"><h3 class="source-name">${sourceLabels[kind]}${optional?' (optional)':''}</h3><div class="source-status ${loaded?'good':''}" ${loaded?`title="${escape(loaded)}"`:''}>${loaded?`✓ ${isDemo()?'Loaded':'Uploaded'} · ${countLabel(state[kind].length,'record')}`:busy===kind?'Reading file…':optional?'Optional':'Awaiting upload'}</div>${isDemo()?'':`<div class="actions">${fileButton(kind,loaded?'Replace':'Upload',Boolean(busy)||Boolean(loaded&&reviewLocked()))}</div>`}</div>`;
       }).join('')}</div></div></section>
-      <section class="panel" aria-labelledby="bank-title"><div class="panel-head"><span class="step" aria-hidden="true">2</span><h2 id="bank-title">${isDemo()?'Bank statement':'Upload bank statement'}</h2>${completed?'<span class="counter">✓ Check complete</span>':''}</div><div class="panel-body">
-        ${isDemo()?`<div class="bank-actions"><button type="button" class="button primary" data-run-existing ${busy?'disabled':''}>Run Sample Check</button><span class="formats">Sample bank statement · ${countLabel(state.bank.length,'receipt')}</span></div>`:unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'Replace Statement':'Upload Statement',Boolean(busy)||reviewLocked(),true)}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>Check ${state.bank.length} Loaded Receipts</button>`:''}<span class="formats">Public Bank PDF, Excel or CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','Upload Statement',true,true)}<p class="bank-wait">${count===required.length?'Correct the accounting files to continue.':'Upload the Debtor List and Outstanding Invoice List first.'}</p></div>`}
+      <section class="panel" aria-labelledby="bank-title"><div class="panel-head"><h2 id="bank-title">${isDemo()?'Bank statement':'Upload bank statement'}</h2>${completed?'<span class="counter">✓ Check complete</span>':''}</div><div class="panel-body">
+        ${isDemo()?`<div class="bank-actions"><button type="button" class="button secondary" data-run-existing ${busy?'disabled':''}>Run Sample Check</button><span class="formats">Sample bank statement · ${countLabel(state.bank.length,'receipt')}</span></div>`:unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'Replace Statement':'Upload Statement',Boolean(busy)||reviewLocked())}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>Check ${state.bank.length} Loaded Receipts</button>`:''}<span class="formats">Public Bank PDF, Excel or CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','Upload Statement',true)}<p class="bank-wait">${count===required.length?'Correct the accounting files to continue.':'Upload the Debtor List and Outstanding Invoice List first.'}</p></div>`}
         ${!isDemo()&&unlocked?`<div class="bank-advice actions">${fileButton('advice','Upload Payment Advice',Boolean(busy))}<span class="muted">${state.collections.length?`✓ ${countLabel(state.collections.length,'Collection Advice PDF')} loaded`:state.advice.length?`✓ ${countLabel(state.advice.length,'payment advice line')} loaded`:'Collection Advice PDF, Excel or CSV'}</span><button type="button" class="text-button" data-advice-template>CSV template</button></div>`:''}
         <div id="progress" class="progress" ${busy==='bank'||completed?'':'hidden'}><div class="progress-label"><span id="progress-label">${escape(progressLabel||'Check complete')}</span><span id="progress-value">${completed&&busy!=='bank'?100:progress}%</span></div><div class="track" role="progressbar" aria-label="Reconciliation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${completed&&busy!=='bank'?100:progress}"><div id="progress-bar" class="bar" style="width:${completed&&busy!=='bank'?100:progress}%"></div></div></div>
-      </div></section>
+      </div></section></div></details>
+      <div class="work-area"><div id="results">${showResults?renderResults():''}</div><aside class="batch-sidebar" aria-label="Batch tools">
+      ${showResults?renderORExport(exportReady):''}
       ${renderCollections()}
-      <div id="results">${completed&&state.checked&&busy!=='bank'?renderResults():''}</div>
-      ${isDemo()?`<section class="panel" aria-labelledby="demo-export-title"><div class="panel-head"><h2 id="demo-export-title">AutoCount test export</h2></div><div class="panel-body"><p class="muted">One sample receipt is pre-approved so you can try exporting.</p>${renderExports()}</div></section>`:`<details id="advanced" class="advanced" ${extrasOpen?'open':''}><summary>Backups and finance tools</summary><div class="actions"><a href="${escape(financeSheet||sheetsLanding)}" target="_blank" rel="noopener noreferrer">${financeSheet?'Open Finance Sheet':'Open Google Sheets'}</a><button type="button" class="text-button" data-sheet-link>Set Finance Sheet Link</button><button type="button" id="backup" class="button secondary small">Download Backup</button><label class="file"><span class="button secondary small">Restore Backup</span><input type="file" id="restore" aria-label="Restore backup" accept=".json,application/json" ${busy?'disabled':''}></label></div>${renderExports()}</details>`}`;
+      <details id="advanced" class="advanced" ${extrasOpen?'open':''}><summary>${isDemo()?'Batch history':'Finance tools'}</summary>${isDemo()?'':`<div class="actions"><a href="${escape(financeSheet||sheetsLanding)}" target="_blank" rel="noopener noreferrer">${financeSheet?'Open Finance Sheet':'Open Google Sheets'}</a><button type="button" class="text-button" data-sheet-link>Set Finance Sheet Link</button><button type="button" id="backup" class="button secondary small">Download Backup</button><label class="file"><span class="button secondary small">Restore Backup</span><input type="file" id="restore" aria-label="Restore backup" accept=".json,application/json" ${busy?'disabled':''}></label></div>`}${renderExports()}</details></aside></div>`;
     if(persistError)notify(persistError,true);
   }
 
+  function isIgnored(item){return item.category==='ignored'||state.reviews[item.key]?.status==='excluded';}
+
   function success(item){
-    if(item.category==='ignored')return false;
+    if(isIgnored(item))return false;
     const review=state.reviews[item.key];
     if(review)return review.status==='approved';
-    return ['matched','multiple','group','deduction'].includes(item.category)&&item.allocations.length>0;
+    return ['matched','multiple','group','deduction','possible-cash-bill'].includes(item.category)&&item.allocations.length>0;
   }
 
   function explain(item){
     const review=state.reviews[item.key];
-    return review?.status==='excluded' ? review.reason||'Finance excluded this receipt.' : item.reason;
+    return item.category!=='ignored'&&review?.status==='excluded' ? review.reason||'Ignored by finance.' : item.reason;
   }
 
   function renderCollections(){
     if(!state.collections.length)return '';
     const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
-    return `<section class="panel" aria-labelledby="advice-title"><div class="panel-head"><h2 id="advice-title">Collection Advice Check</h2></div><div class="panel-body issue-groups">${state.collections.map((report,index)=>{
+    return `<section class="panel advice-panel" aria-labelledby="advice-title"><div class="panel-head"><h2 id="advice-title">Payment advice</h2></div><div class="panel-body issue-groups">${state.collections.map(report=>{
       const check=C.reviewCollection(report,state);
-      const verified=check.lines.filter(line=>!line.reason).length;
-      return `<details class="issue-group collection" ${index===0?'open':''}><summary><span>${escape(report.name??'Collection Advice PDF')}</span><span class="chip ${check.bank?'good':'warn'}">${check.bank?'Reconciled':'Needs review'}</span></summary><div class="collection-body">
-        <p class="muted">${escape([report.company,displayDate(report.date),report.customer?`Sold to ${report.customer}`:''].filter(Boolean).join(' · '))}</p>
-        <div class="collection-flow"><div><small>1. Advice total</small><strong>${money(report.total)}</strong></div><div><small>2. Invoice and outlet check</small><strong>${verified} of ${check.lines.length} verified</strong></div><div><small>3. Bank receipt</small><strong>${check.bank?money(check.bank.amount):'Pending'}</strong></div></div>
-        <p class="result-note">${check.bank?`Bank difference ${money(check.bank.amount-report.total)} · ${displayDate(check.bank.date)} · ${escape(check.bank.memo)}`:escape(check.reason)}</p>
-        <div class="result-list"><table class="ledger"><thead><tr><th scope="col">Advice Doc. No.</th><th scope="col">Reference</th><th scope="col">Outstanding Invoice and Outlet</th><th scope="col" class="money">Advice Amount</th><th scope="col">Invoice Check</th></tr></thead><tbody>${check.lines.map(line=>{
+      return `<details class="issue-group collection"><summary><span class="advice-payer">${escape(report.company||report.name||'Collection Advice PDF')}</span><span class="advice-summary"><strong>${money(report.total)}</strong><span class="chip ${check.bank?'good':'warn'}">${check.bank?'Bank matched':'Needs review'}</span></span></summary><div class="collection-body">
+        <p class="muted">${check.bank?`One bank payment covers ${countLabel(new Set(check.allocations.map(line=>line.key)).size,'invoice')}.`:escape(check.reason)}</p>
+        <ul class="advice-invoices" aria-label="Invoices listed on payment advice">${check.lines.map(line=>{
           const invoice=line.invoice;
-          return `<tr><td>${escape(line.number)}</td><td>${escape(line.reference||'—')}</td><td>${invoice?`<strong>${escape(invoice.number)}</strong><small>${escape([invoice.code,debtors.get(invoice.code)].filter(Boolean).join(' · '))}</small>`:'—'}</td><td class="money">${money(line.cash)}</td><td>${line.reason?escape(line.reason):'<span class="chip good">Verified</span>'}</td></tr>`;
-        }).join('')}</tbody></table></div></div></details>`;
+          const outlet=invoice&&(debtors.get(invoice.code)||invoice.code);
+          return `<li><div class="advice-invoice"><span><strong>${escape(invoice?.number||line.number||'Invoice')}</strong>${outlet?`<small>${escape(outlet)}</small>`:''}</span><strong class="money">${money(line.cash)}</strong></div>${line.reason?`<p class="advice-line-issue">${escape(line.reason)}</p>`:''}</li>`;
+        }).join('')}</ul>
+        <details class="advice-source"><summary>Original references</summary>
+          <p class="muted">${escape([report.name,report.customer,report.date&&`Advice date ${displayDate(report.date)}`,check.bank&&`Bank date ${displayDate(check.bank.date)}`,report.bankReference&&`Bank ref. ${report.bankReference}`].filter(Boolean).join(' · '))}</p>
+          <ul class="advice-references">${check.lines.map(line=>`<li>${escape([line.number&&`Advice doc. ${line.number}`,line.reference&&`Ref. ${line.reference}`,line.invoice&&`Debtor ${line.invoice.code}`].filter(Boolean).join(' · '))}</li>`).join('')}</ul>
+        </details></div></details>`;
     }).join('')}</div></section>`;
   }
 
+  function resultSets(){
+    const sets={success:[],fail:[],ignored:[]};
+    for(const item of results)sets[isIgnored(item)?'ignored':success(item)?'success':'fail'].push(item);
+    return sets;
+  }
+
+  const initialResultView=()=>results.some(item=>!isIgnored(item)&&!success(item))?'fail':'success';
+
   function renderResults(){
-    const passed=results.filter(success);
-    const ignored=results.filter(item=>item.category==='ignored');
-    const failed=results.filter(item=>item.category!=='ignored'&&!success(item));
-    const review=failed.filter(item=>item.category==='suggested'&&!state.reviews[item.key]).length;
+    const sets=resultSets();
+    const issueCounts=new Map();
+    for(const item of sets.fail){const key=item.category;issueCounts.set(key,(issueCounts.get(key)??0)+1);}
+    if(!issueCounts.has(issueFilter))issueFilter='';
+    return `<section class="panel results-panel" aria-labelledby="results-title"><div class="review-heading"><h2 id="results-title">Transactions</h2><span class="muted">${countLabel(results.length,'receipt')}</span></div>
+      <div class="transaction-toolbar"><div class="result-controls" role="group" aria-label="Receipt status">${Object.entries({success:'Matched',fail:'Needs Review',ignored:'Ignored'}).map(([key,label])=>`<button type="button" class="result-tab" data-result="${key}" aria-pressed="${key===resultView}">${label} <span>${sets[key].length}</span></button>`).join('')}</div>
+      <div class="result-tools"><input type="search" id="receipt-search" aria-label="Search receipts" placeholder="Search" value="${escape(receiptQuery)}">${resultView==='fail'?`<select id="issue-filter" aria-label="Review reason"><option value="">All reasons</option>${[...new Set([...issueOrder,...issueCounts.keys()])].filter(key=>issueCounts.has(key)).map(key=>`<option value="${key}" ${issueFilter===key?'selected':''}>${escape(statuses[key]?.[0]??key)} (${issueCounts.get(key)})</option>`).join('')}</select>`:''}</div></div>
+      <div id="receipt-list">${renderReceiptList(sets[resultView])}</div></section>`;
+  }
+
+  function payerLabel(item,debtors){
+    const code=item.payerCodes?.[0]??(item.category==='possible-cash-bill'?null:item.allocations[0]?.key.split('|')[1]);
+    const description=item.bank.memo.replace(/^.*?\bNO:\s*\d{6}/i,'').replace(/^IMEPS\d+\s+\d{5}/i,'').replace(/^X+\d{4}\s*/i,'').replace(/^TRANSFER FROM\s+/i,'').trim();
+    if(item.payerCodes?.length>1){const names=item.payerCodes.map(code=>debtors.get(code)?.replace(/\s*\([^)]*\)\s*$/,'').trim());if(names[0]&&names.every(name=>name===names[0]))return names[0];return description;}
+    if(item.category==='group')return description||'Group payment';
+    return debtors.get(code)??(description||'Unidentified payer');
+  }
+
+  function receiptComparison(item){
+    const review=state.reviews[item.key];
+    if(review?.status==='approved')return C.sum(review.allocations.map(a=>a.cash));
+    const allocations=item.allocations;
+    return item.compared??(allocations.length?C.sum(allocations.map(a=>a.cash)):null);
+  }
+
+  function visibleReceipts(items=resultSets()[resultView]){
     const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
-    const showingMatches=resultView==='success';
-    const showingIgnored=resultView==='ignored';
-    const list=showingMatches?(passed.length?renderResultTable(passed,debtors,true):'<div class="empty">No receipts were matched automatically.</div>'):
-      showingIgnored?(ignored.length?renderResultTable(ignored,debtors,false,true):'<div class="empty">No ignored receipts.</div>'):renderIssueGroups(failed,debtors);
-    return `<section class="panel" aria-labelledby="results-title"><div class="panel-head"><h2 id="results-title">Reconciliation results</h2><span class="counter">${countLabel(results.length,'receipt')}</span></div><div class="panel-body">
-      <div class="result-controls" role="group" aria-label="Filter reconciliation results"><button type="button" class="button secondary result-tab" data-result="success" aria-pressed="${showingMatches}">✓ Matched (${passed.length})</button><button type="button" class="button secondary result-tab" data-result="fail" aria-pressed="${resultView==='fail'}">Unmatched (${failed.length})</button><button type="button" class="button secondary result-tab" data-result="ignored" aria-pressed="${showingIgnored}">Ignored (${ignored.length})</button></div><p class="result-note">${showingMatches?'Select Review to confirm a match.':showingIgnored?'GrabMart and Touch ’n Go payouts are skipped.':review?`${review} possible ${review===1?'match needs':'matches need'} confirmation. Expand an issue to see its receipts.`:'Expand an issue to see its receipts.'}</p>
-      ${list}</div></section>`;
+    const query=receiptQuery.trim().toLowerCase().replaceAll(',','');
+    return items.filter(item=>(resultView!=='fail'||!issueFilter||item.category===issueFilter)&&(!query||[payerLabel(item,debtors),item.bank.memo,item.reason,explain(item),amount(item.bank.amount),...(state.reviews[item.key]?.allocations??item.allocations).map(a=>a.key),...(item.candidates??[]).map(doc=>doc.number)].some(value=>value.toLowerCase().replaceAll(',','').includes(query))));
   }
 
-  function renderIssueGroups(receipts,debtors){
-    if(!receipts.length)return '<div class="empty">No unmatched receipts.</div>';
-    const groups=new Map();
-    for(const item of receipts){
-      const category=state.reviews[item.key]?.status==='excluded'?'excluded':item.category;
-      if(!groups.has(category))groups.set(category,[]);
-      groups.get(category).push(item);
-    }
-    return `<div class="issue-groups">${[...new Set([...issueOrder,...groups.keys()])].filter(category=>groups.has(category)).map(category=>{
-      const rows=groups.get(category);
-      return `<details class="issue-group" data-issue="${category}" ${openIssues.has(category)?'open':''}><summary><span>${escape(statuses[category]?.[0]??'Other issues')}</span><span class="issue-count">${rows.length}</span></summary>${renderResultTable(rows,debtors,false)}</details>`;
-    }).join('')}</div>`;
-  }
-
-  function renderResultTable(rows,debtors,showingMatches,ignored=false){
-    return `<div class="result-list"><table class="ledger"><thead><tr><th scope="col">Date</th><th scope="col">Bank Description</th><th scope="col" class="money">Amount Received</th><th scope="col">${showingMatches?'Invoices and Outlets':ignored?'Reason Ignored':'Reason Unmatched'}</th>${ignored?'':'<th scope="col">Review</th>'}</tr></thead><tbody>${rows.map(item=>{
-      const review=state.reviews[item.key], choices=review?.allocations??item.allocations;
-      const lines=choices.map(a=>{
-        const [,code,,number]=a.key.split('|');
-        return `<div class="matched-line"><strong>${escape(number)}</strong><small>${escape([code,debtors.get(code),choices.length>1?money(a.cash):''].filter(Boolean).join(' · '))}</small></div>`;
-      }).join('');
-      return `<tr><td class="date">${displayDate(item.bank.date)}</td><td class="memo">${escape(item.bank.memo)}</td><td class="money">${money(item.bank.amount)}</td><td class="reason">${showingMatches?lines:`${escape(ignored?item.reason:explain(item))}${lines&&!ignored?`<small>Suggested invoices</small>${lines}`:''}`}${review&&!ignored?`<small>${chip(review.status)}</small>`:''}</td>${ignored?'':`<td><button type="button" class="button secondary small" data-receipt="${item.key}">${review?'View':'Review'}</button></td>`}</tr>`;
+  function renderReceiptList(items=resultSets()[resultView]){
+    const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
+    const rows=visibleReceipts(items);
+    if(!rows.length)return `<div class="empty">${resultView==='fail'&&!items.length?'All reviews complete.':'No matching receipts.'}</div>`;
+    return `<div class="result-list transaction-list"><table class="ledger transactions"><thead><tr><th scope="col">Date</th><th scope="col">Payer</th><th scope="col" class="money">Received</th><th scope="col" class="money">Difference</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead><tbody>${rows.map(item=>{
+      const review=state.reviews[item.key];
+      const brief={'likely-or':'Likely OR','invoice-missing':'Invoice not found','amount-mismatch':'Amount differs','payer-unverified':'Payer unverified','outlet-advice':'Need payment advice',advice:'Allocation unclear',unmatched:'Unidentified'};
+      const status=item.category==='ignored'?`<span class="chip">${escape(item.reason.replace(' payout skipped.',''))}</span>`:review?chip(review.status):success(item)?'<span class="chip info">To confirm</span>':brief[item.category]?`<span class="chip ${statuses[item.category][1]}">${escape(brief[item.category])}</span>`:chip(item.category);
+      const label=payerLabel(item,debtors);
+      const compared=receiptComparison(item);
+      const difference=compared==null?'—':money(item.bank.amount-compared);
+      return `<tr data-receipt="${item.key}"><td class="date">${displayDate(item.bank.date)}</td><td class="payer"><button type="button" data-receipt="${item.key}" aria-label="View receipt for ${escape(label)}" title="${escape(label)}">${escape(label)}</button></td><td class="money">${money(item.bank.amount)}</td><td class="money ${compared!=null&&compared!==item.bank.amount?'variance':''}">${difference}</td><td>${status}</td><td class="row-arrow" aria-hidden="true">›</td></tr>`;
     }).join('')}</tbody></table></div>`;
   }
 
@@ -233,63 +321,193 @@
 
   function exportable(){return results.filter(item=>!blockers(item,state.reviews[item.key]));}
 
+  function renderORExport(ready=exportable()){
+    const generated=new Set(state.batches.flatMap(batch=>batch.keys));
+    const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
+    const held=results.filter(item=>state.reviews[item.key]?.status==='approved'&&!generated.has(item.key)).flatMap(item=>{
+      const reason=blockers(item,state.reviews[item.key]);
+      return reason?[`<li><strong>${escape(payerLabel(item,debtors))}</strong><small>${escape(reason)}</small></li>`]:[];
+    });
+    return `<section id="or-export" class="panel or-export" aria-label="AutoCount OR export">
+      <div class="or-export-head"><div><h2 tabindex="-1">Bulk OR Export</h2><p class="export-total">${money(C.sum(ready.map(item=>item.bank.amount)))}</p><span class="muted">${countLabel(ready.length,'receipt')} ready</span></div>
+      <button type="button" class="button secondary" data-export-toggle aria-expanded="${exportOpen&&ready.length>0}" ${ready.length?'':'disabled'}>Export Test XLS</button></div>
+      ${held.length?`<details class="export-held" ${exportOpen?'open':''}><summary>${countLabel(held.length,'confirmed receipt')} on hold</summary><ul>${held.join('')}</ul></details>`:!ready.length&&!state.batches.length?'<p class="muted export-hint">Confirm receipts to unlock export.</p>':''}
+      ${exportOpen&&ready.length?`<form class="export-form" id="export-form"><label class="field">AutoCount Payment Method<input name="method" maxlength="20" placeholder="Payment method code" ${isDemo()?'value="BANK"':''} required></label><button class="button primary">Download XLS</button></form>`:''}</section>`;
+  }
+
   function renderExports(){
-    const ready=exportable();
     return `${reviewLocked()?'<div class="actions"><button type="button" class="button secondary small" data-review-csv>Download Review CSV</button></div>':''}
-      ${ready.length?`<form class="export-form" id="export-form"><label class="field">AutoCount Payment Method<input name="method" maxlength="20" placeholder="Enter the AutoCount payment method code" ${isDemo()?'value="BANK"':''} required></label><button class="button secondary">Generate Test XLS (${ready.length})</button></form>`:''}
       ${state.batches.length?`<div class="actions"><button class="button secondary small" data-batch-csv>Download Test Batch Log</button>${state.batches.map(batch=>`<button class="button secondary small" data-batch="${escape(batch.id)}">Download ${escape(batch.id)} Again</button>`).join('')}</div>`:''}`;
   }
 
   function openReceipt(key){
-    active=results.find(item=>item.key===key);
-    if(!active||active.category==='ignored'){active=null;return;}
+    const dialog=$('#receipt-dialog');
+    const receipt=results.find(item=>item.key===key);
+    if(!receipt)return;
+    if(!dialog.open)reviewQueue=[...new Set(visibleReceipts().map(item=>item.key))];
+    active=receipt;
     const recorded=state.reviews[key];
     currentBatch=state.batches.find(batch=>batch.keys.includes(key))?.id??'';
-    working=(recorded?.allocations??active.allocations).map(a=>({
-      input:a.key.split('|').slice(1).join(' · '), cash:amount(a.cash), credit:a.credit??'', deduction:a.deduction?amount(a.deduction):''
+    partialOffer=recorded||currentBatch?null:findPartialOffer(receipt);
+    const saved=drafts.get(key)??state.deferred?.[key];
+    const draft=!recorded&&!currentBatch&&Array.isArray(saved?.lines)&&!(saved.choice==='partial'&&!partialOffer)?saved:null;
+    receiptChoice=draft?.choice??(partialOffer?'partial':'allocation');
+    editorOpen=draft?.open??false;
+    draftNote=draft?.note??recorded?.reason??'';
+    const allocations=recorded?.allocations??active.allocations;
+    working=draft?.lines??(partialOffer?[partialOffer.allocation]:allocations).map(a=>({
+      input:a.key.split('|').slice(1).join(' · '),cash:amount(a.cash),credit:a.credit??'',deduction:a.deduction?amount(a.deduction):''
     }));
-    if(!working.length)working=[{input:'',cash:amount(active.bank.amount),credit:'',deduction:''}];
     renderReceipt();
-    $('#receipt-dialog').showModal();
+    if(!dialog.open)dialog.showModal();
+    dialog.querySelector('#receipt-title').focus({preventScroll:true});
+  }
+
+  const invoiceLabel=item=>[item.code,item.kind,item.number.toUpperCase()].join(' · ');
+
+  function findPartialOffer(receipt){
+    const [invoice]=receipt.candidates??[];
+    if(!receipt.referenceMatched||receipt.candidates?.length!==1||invoice.kind!=='IN'||receipt.bank.amount<=0)return null;
+    const key=C.invoiceKey(invoice);
+    const applied=C.sum(accepted.flatMap(review=>review.allocations).filter(line=>line.key===key).map(line=>line.cash+line.deduction));
+    const balance=invoice.outstanding-applied;
+    const allocation={key,cash:receipt.bank.amount,credit:'',deduction:0};
+    return balance>receipt.bank.amount&&!C.approvalIssue(receipt,[allocation],state,accepted)?{invoice,balance,allocation}:null;
   }
 
   function choicesForReceipt(){
-    const label=item=>[item.code,item.kind,item.number.toUpperCase()].join(' · ');
-    return new Map(state.invoices.filter(row=>row.currency==='MYR' && row.outstanding>0).map(item=>[label(item),item]));
+    return new Map(state.invoices.filter(row=>row.currency==='MYR' && row.outstanding>0).map(item=>[invoiceLabel(item),item]));
   }
 
   function renderReceipt(){
     const review=state.reviews[active.key];
-    const candidates=choicesForReceipt();
     const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
-    const disabled=Boolean(currentBatch);
+    const editable=!currentBatch&&!review;
+    const hasNext=reviewQueue.slice(reviewQueue.indexOf(active.key)+1).some(key=>!state.reviews[key]);
     const status=review?chip(review.status):chip(active.category);
     const reason=review?.reason||explain(active);
-    $('#receipt-form').innerHTML=`<div class="dialoghead"><h2 id="receipt-title">Review receipt</h2><button class="button secondary small" type="button" data-close>Close</button></div>
-      <div class="dialogbody"><div class="summaryline">${status}<strong>${money(active.bank.amount)}</strong><span>${displayDate(active.bank.date)} · ${escape(active.bank.account)}</span></div><p>${escape(active.bank.memo)}</p><p class="muted">${escape(reason)}${currentBatch?' · Test batch '+escape(currentBatch):''}</p>
-      <div id="receipt-notice" class="callout warn" role="status" hidden></div><h3>Invoice allocations</h3><datalist id="invoice-options">${[...candidates].map(([label,item])=>`<option value="${escape(label)}" label="${escape(debtors.get(item.code)??item.code)}"></option>`).join('')}</datalist>
-      <div class="allocations">${working.map((line,index)=>{
-        const invoice=candidates.get(line.input);
-        return `<div class="allocation" data-line="${index}"><label class="field">Debtor Code · Type · Invoice No.<input list="invoice-options" name="input" value="${escape(line.input)}" placeholder="Enter debtor code or invoice number" ${disabled?'disabled':''}>${invoice?`<small>${escape(debtors.get(invoice.code)??invoice.code)} · Outstanding ${money(invoice.outstanding)}</small>`:''}</label><label class="field">Cash (RM)<input name="cash" inputmode="decimal" value="${escape(line.cash)}" ${disabled?'disabled':''}></label><label class="field">Credit Note No.<input name="credit" value="${escape(line.credit)}" ${disabled?'disabled':''}></label><label class="field">Deduction (RM)<input name="deduction" inputmode="decimal" value="${escape(line.deduction)}" ${disabled?'disabled':''}></label><button class="button secondary small" type="button" data-remove="${index}" ${disabled?'disabled':''}>Remove</button></div>`;
-      }).join('')}</div>${disabled?'':`<div><button class="button secondary small" type="button" data-add>Add Invoice</button></div><label class="field">Review Note<input name="reason" id="review-note" maxlength="240" value="${escape(review?.reason??'')}" placeholder="Required when excluding a receipt"></label>`}</div>
-      <div class="dialogfoot"><span class="muted">${review?.at?prettyStamp(review.at):'Awaiting finance review'}</span><div class="actions">${disabled?'':`<button type="button" class="button secondary" data-exclude>Exclude</button>${review?'<button type="button" class="button secondary" data-reopen>Reopen</button>':''}<button class="button primary" ${active.category==='duplicate'?'disabled':''}>Confirm Match</button>`}</div></div>`;
+    const position=reviewQueue.indexOf(active.key);
+    const queueRows=visibleReceipts().map(item=>item.key);
+    const firstRow=queueRows.indexOf(active.key)+1,lastRow=queueRows.lastIndexOf(active.key)+1;
+    const positionLabel=firstRow===lastRow?firstRow:`${firstRow}–${lastRow}`;
+    const heading=`<div class="review-topline"><div class="receipt-heading"><h2 id="receipt-title" tabindex="-1">${escape(payerLabel(active,debtors))}</h2><p>${money(active.bank.amount)} received · ${escape(receiptDate(active.bank.date))}</p></div><div class="drawer-nav"><button type="button" class="icon-button" data-receipt-step="-1" aria-label="Previous receipt" ${position<=0?'disabled':''}>‹</button><span class="review-position">${positionLabel} of ${queueRows.length}</span><button type="button" class="icon-button" data-receipt-step="1" aria-label="Next receipt" ${position>=reviewQueue.length-1?'disabled':''}>›</button><button type="button" class="icon-button" data-close aria-label="Close">×</button></div></div>`;
+    const bankDetails=`<details class="bank-memo"><summary>Bank details</summary><p><strong>${escape(active.bank.account)}</strong> · ${escape(active.bank.memo)}</p></details>`;
+    const notice='<div id="receipt-notice" class="callout warn" role="status" hidden></div>';
+    let body;
+    if(isIgnored(active)){
+      const manual=active.category!=='ignored';
+      body=`<h3 class="decision-heading">Payment ignored</h3><p class="receipt-reason">${escape(explain(active))}</p>${manual?'<button type="button" class="button secondary" data-reopen>Reopen</button>':''}`;
+    }else if(!editable||active.category==='duplicate'){
+      const exportIssue=review?.status==='approved'&&!currentBatch?blockers(active,review):'';
+      body=`<h3 class="decision-heading">${review?.status==='approved'?'Payment confirmed':'Review payment'}</h3>
+      <div class="receipt-evidence">${status}${review?.reason||active.category==='duplicate'?`<p class="receipt-reason">${escape(reason)}</p>`:''}${currentBatch?`<small>${escape(currentBatch)}</small>`:''}${exportIssue?`<small>OR export · ${escape(exportIssue)}</small>`:''}</div>
+      ${renderInvoiceChoices([],debtors)}
+      ${editable?'<div class="actions"><button type="button" class="button secondary" data-review-later>Review later</button><button type="button" class="text-button" data-ignore>Ignore payment</button></div>':!currentBatch?'<button type="button" class="button secondary" data-reopen>Reopen</button>':''}`;
+    }else{
+      const candidates=active.allocations.length?[]:active.candidates??[];
+      const partial=receiptChoice==='partial'&&partialOffer;
+      body=`<h3 class="decision-heading">How should we apply this payment?</h3>${partialOffer?renderPartialChoice(partial):''}
+        ${partial?`<button type="button" class="decision-row" data-find-invoice aria-expanded="false"><span class="decision-marker" aria-hidden="true"></span>Find another invoice</button>`:`
+        <section class="decision-selected" aria-label="Match invoices">
+          <div class="decision-title"><span class="decision-marker" aria-hidden="true"></span><div><h4>${working.some(line=>line.input)||candidates.length?'Match invoices':'Find an invoice'}</h4>
+          ${!success(active)||active.category==='possible-cash-bill'?`<p class="receipt-reason">${escape(reason)}</p>`:''}</div></div>
+          <div class="decision-content">
+            ${!editorOpen?renderInvoiceChoices(candidates,debtors):renderAllocationEditor()}
+            <div class="decision-values"><div><small>Applied to invoices</small><strong id="draft-total">—</strong></div><p id="balance-message" aria-live="polite"><small id="balance-label">Left to match</small><strong id="draft-remaining">—</strong></p></div>
+            <div class="actions"><button class="button primary" id="confirm-match">${hasNext?'Confirm & next':'Confirm match'}</button>
+            <button type="button" class="text-button" data-edit aria-expanded="${editorOpen}">${editorOpen?'Done editing':working.some(line=>line.input)?'Edit amounts':'Find invoice'}</button></div>
+          </div></section>`}
+        <button type="button" class="decision-row" data-review-later><span class="decision-marker" aria-hidden="true"></span>Review later</button>
+        <button type="button" class="text-button ignore-action" data-ignore>Ignore payment</button>`;
+    }
+    $('#receipt-form').innerHTML=`<header class="review-masthead"><div class="brand"><span aria-hidden="true">T</span> TME Finance</div><strong class="review-mode">${isDemo()?'Demo':'Live batch'}</strong></header>
+      <div class="review-workspace">${renderBatchRail('review',exportable().length)}
+      <div class="review-main">${heading}${notice}${body}${bankDetails}</div></div>`;
+    updateDraftBalance();
+  }
+
+  function renderPartialChoice(selected){
+    if(!selected)return '<button type="button" class="decision-row" data-partial-choice aria-expanded="false"><span class="decision-marker" aria-hidden="true"></span>Record as partial payment</button>';
+    return `<section class="decision-selected" aria-label="Partial payment">
+      <div class="decision-title"><span class="decision-marker" aria-hidden="true"></span><div><h4>Record as partial payment</h4><p>${escape(partialOffer.invoice.number)} · ${money(partialOffer.balance)} outstanding</p></div></div>
+      <div class="decision-content"><div class="decision-values">
+        <div>${editorOpen?`<label class="field">Apply now (RM)<input data-partial-cash inputmode="decimal" value="${escape(working[0]?.cash)}"></label>`:'<small>Apply now</small><strong id="draft-total">—</strong>'}</div>
+        <p><small>Left on invoice</small><strong id="partial-balance" aria-live="polite">—</strong></p>
+      </div>
+      <p id="partial-warning" class="receipt-reason" role="status" hidden></p>
+      <div class="actions"><button class="button primary" id="confirm-match">Confirm partial payment</button><button type="button" class="text-button" data-edit aria-expanded="${editorOpen}">${editorOpen?'Done editing':'Edit amount'}</button></div>
+      </div></section>`;
+  }
+
+  function renderInvoiceChoices(candidates,debtors){
+    const lines=candidates.map((item,index)=>`<label class="invoice-option"><input type="checkbox" data-candidate="${index}" aria-label="Select ${escape(item.number)}" ${working.some(line=>line.input===invoiceLabel(item))?'checked':''}><span><strong>${escape(item.number)}</strong><small>${escape(debtors.get(item.code)??item.code)}</small></span><strong class="money">${money(item.outstanding)}</strong></label>`).join('')+working.filter(line=>line.input&&!candidates.some(item=>invoiceLabel(item)===line.input)).map(line=>{
+      const [code,,number]=line.input.split(' · ');
+      return `<div class="invoice-option"><span><strong>${escape(number??line.input)}</strong><small>${escape(debtors.get(code)??code)}${line.credit?` · CN ${escape(line.credit)}`:''}</small></span><strong class="money">RM ${escape(line.cash)}</strong></div>`;
+    }).join('');
+    return lines?`<div class="invoice-list">${lines}</div>`:'';
+  }
+
+  function renderAllocationEditor(){
+    const options=choicesForReceipt();
+    return `<datalist id="invoice-options">${[...options.keys()].map(label=>`<option value="${escape(label)}"></option>`).join('')}</datalist><div class="allocations">${working.map((line,index)=>`<div class="allocation"><label class="field">Invoice<input list="invoice-options" name="input" value="${escape(line.input)}" placeholder="Find by number or debtor"></label><label class="field">Cash (RM)<input name="cash" inputmode="decimal" value="${escape(line.cash)}"></label><label class="field">CN No.<input name="credit" value="${escape(line.credit)}"></label><label class="field">CN amount<input name="deduction" inputmode="decimal" value="${escape(line.deduction)}"></label><button class="button secondary small" type="button" data-remove="${index}">Remove</button></div>`).join('')}</div><button class="button secondary small editor-toggle" type="button" data-add>Add invoice</button><label class="field">Review note<input id="review-note" maxlength="240" value="${escape(draftNote)}"></label>`;
   }
 
   function readWorking(){
+    if(!editorOpen)return working;
+    if(receiptChoice==='partial')return [{...working[0],cash:$('[data-partial-cash]').value.trim()}];
     return [...document.querySelectorAll('.allocation')].map(el=>Object.fromEntries(['input','cash','credit','deduction'].map(name=>[name,el.querySelector(`[name="${name}"]`).value.trim()])));
   }
 
+  function updateDraftBalance(){
+    const button=$('#confirm-match'), total=$('#draft-total');
+    if(!button)return;
+    const lines=readWorking().filter(line=>line.input||line.credit||line.deduction);
+    let allocated=0, valid=true;
+    try{allocated=C.sum(lines.map(line=>line.cash?C.cents(line.cash):0));}catch{valid=false;}
+    const remaining=active.bank.amount-allocated;
+    if(total)total.textContent=valid?money(allocated):'—';
+    button.disabled=!valid||!lines.length||remaining!==0||lines.some(line=>!line.input);
+    if(receiptChoice==='partial'){
+      const balance=partialOffer.balance-allocated;
+      $('#partial-balance').textContent=valid&&allocated>=0&&balance>=0?money(balance):'—';
+      const warning=$('#partial-warning');
+      warning.hidden=!button.disabled;
+      warning.textContent=`Apply ${money(active.bank.amount)} or choose another invoice to split this payment.`;
+      return;
+    }
+    $('#draft-remaining').textContent=valid?money(Math.abs(remaining)):'—';
+    $('#balance-label').textContent=remaining<0?'Overallocated':'Left to match';
+    $('#balance-message').classList.toggle('has-difference',!valid||remaining!==0);
+  }
+
+  function saveDraft(){working=readWorking();draftNote=$('#review-note')?.value??draftNote;}
+
+  function rememberReceipt(){
+    saveDraft();
+    const draft={lines:working,note:draftNote,open:editorOpen,choice:receiptChoice};
+    drafts.set(active.key,draft);
+    return draft;
+  }
+
+  function leaveReceipt(){
+    if(active&&!state.reviews[active.key]&&!isIgnored(active))rememberReceipt();
+    $('#receipt-dialog').close();
+    active=null;
+  }
+
   function receiptDecision(status){
-    if(!active||currentBatch)return;
+    if(!active||currentBatch||active.category==='ignored')return;
+    if(status!=='open'&&state.reviews[active.key])return;
+    saveDraft();
+    const index=reviewQueue.indexOf(active.key);
     const reviews={...state.reviews};
     if(status==='open')delete reviews[active.key];
     else {
-      const reason=$('#review-note')?.value.trim()??'';
+      const reason=draftNote.trim();
       let allocations=[];
-      if(status==='excluded'&&!reason)throw new Error('Add a review note before excluding this receipt.');
       if(status==='approved') {
         const invoices=choicesForReceipt();
-        allocations=readWorking().map(line=>{
+        allocations=working.filter(line=>line.input||line.credit||line.deduction).map(line=>{
           const invoice=invoices.get(line.input);
           if(!invoice)throw new Error('Select an invoice from the list for every allocation.');
           return {key:C.invoiceKey(invoice),cash:line.cash?C.cents(line.cash):0,credit:line.credit,deduction:line.deduction?C.cents(line.deduction):0};
@@ -299,11 +517,27 @@
       }
       reviews[active.key]={status,allocations,reason,at:stamp()};
     }
-    save({...state,reviews});
+    const deferred={...state.deferred};
+    delete deferred[active.key];
+    save({...state,reviews,deferred});
+    drafts.delete(active.key);
+    const message=status==='open'?'Receipt reopened.':status==='excluded'?'Receipt ignored.':'Match confirmed.';
+    const visible=new Set(visibleReceipts().map(item=>item.key));
+    const next=status!=='open'?reviewQueue.slice(index+1).find(key=>visible.has(key)&&!state.reviews[key]):null;
+    const listOffset=$('.transaction-list')?.scrollTop??0;
+    reviewQueue=reviewQueue.filter(key=>visible.has(key));
+    render();
+    if($('.transaction-list'))$('.transaction-list').scrollTop=listOffset;
+    if(next){
+      openReceipt(next);
+      const notice=$('#receipt-notice');
+      if(notice){notice.classList.remove('warn');notice.textContent=message;notice.hidden=false;}
+      return;
+    }
     $('#receipt-dialog').close();
     active=null;
-    render();
-    notify(status==='open'?'Receipt reopened.':status==='excluded'?'Receipt excluded.':'Match confirmed.');
+    $('[data-result][aria-pressed="true"]')?.focus({preventScroll:true});
+    notify(message);
   }
 
   function buildPaymentRows(items,method){
@@ -331,7 +565,7 @@
     const file=W.makeXls(rows);
     save({...state,batches:[{id,at,keys,total:C.sum(items.map(item=>item.bank.amount)),rows},...state.batches]});
     download(`${id}.xls`,file,'application/vnd.ms-excel');
-    render();
+    exportOpen=false;render();
     notify('Test workbook created and stored in batch history.');
   }
 
@@ -374,15 +608,17 @@
       if(!bank.length)throw new Error('No MYR bank credits were found in the file.');
       showProgress(57,'Checking invoices and outlet references…');
       await pause(360);
-      const next={...state,bank,checked:true,uploads:{...state.uploads,bank:file?.name??state.uploads.bank??'Previously loaded bank statement'}};
+      const next={...state,bank,checked:true,deferred:file?{}:state.deferred,uploads:{...state.uploads,bank:file?.name??state.uploads.bank??'Previously loaded bank statement'}};
       showProgress(78,'Matching bank receipts and checking totals…');
       await pause(400);
       const computed=C.matches(next);
       save(next,computed);
+      drafts.clear();
       showProgress(100,'Check complete');
       await pause(420);
-      resultView=computed.some(success)?'success':'fail';
+      resultView=initialResultView();
       completed=true;
+      filesOpen=false;
     } catch (error) {
       completed=wasComplete;
       progressLabel=wasComplete?'Check complete':'';
@@ -410,13 +646,14 @@
         next.advice=[...state.advice.filter(row=>!references.has(row.reference.toUpperCase())),...rows];
       }else{
         next[kind]=rows;
+        next.deferred={};
       }
       const duplicates=C.validate({...next,invoices:kind==='invoices'?rows:[],credits:kind==='credits'?rows:[]}).filter(issue=>issue.startsWith('Duplicate'));
       if(duplicates.length)throw new Error(`Duplicate records found.\n${duplicates.slice(0,4).join('\n')}`);
       const complete=required.every(key=>next.uploads[key]);
       const issues=complete?C.validate(next):[];
       if(issues.length)throw new Error(`Check the debtor codes and duplicate records in the accounting files.\n${issues.slice(0,5).join('\n')}`);
-      save(next);completed=false;progressLabel='';
+      save(next);drafts.clear();completed=false;progressLabel='';
       recheck=kind==='advice'&&state.bank.length>0&&ready();
     } finally {
       busy='';render();
@@ -430,42 +667,141 @@
     try{window.history.replaceState(null,'',isDemo()?'#demo':'#live');}catch{}
     stored=read();
     state=loadWorkspace();
+    drafts.clear();
     active=null;
-    resultView='success';
+    filesOpen=false;issueFilter='';receiptQuery='';
     progressLabel='';
     persistError='';
     if($('#advanced'))$('#advanced').open=false;
-    extrasOpen=false;
+    extrasOpen=false;exportOpen=false;
     recalculate();
     completed=Boolean(state.checked&&ready());
-    if(completed&&!results.some(success))resultView='fail';
+    resultView=initialResultView();
     notify('');render();
   }
 
+  function beginReview(view){
+    if(resultView!==view)issueFilter='';
+    resultView=view;
+    $('#results').innerHTML=renderResults();
+    const first=visibleReceipts().find(item=>!state.reviews[item.key]);
+    if(first)openReceipt(first.key);
+    else $('#receipt-search')?.focus();
+  }
+
+  function openExport(){
+    const panel=$('#or-export');
+    if(!panel)return;
+    exportOpen=true;
+    const eligible=exportable();
+    panel.outerHTML=renderORExport(eligible);
+    $('#batch-rail').innerHTML=renderBatchRail('export',eligible.length);
+    const target=$('#export-form input')??$('#or-export h2');
+    target.focus();
+    target.scrollIntoView({block:'nearest'});
+  }
+
   document.addEventListener('click',event=>{
-    const button=event.target.closest('button');
+    const button=event.target.closest('button, tr[data-receipt]');
     if(!button)return;
     const data=button.dataset;
-    const handleReceiptError=error=>{const note=$('#receipt-notice');note.textContent=error.message;note.hidden=false;};
+    const handleReceiptError=error=>{const note=$('#receipt-notice');if(!note)return;note.classList.add('warn');note.textContent=error.message;note.hidden=false;};
     try{
-      if(data.mode!==undefined){showWorkspace(isDemo()?'live':'demo');return;}
       if(data.sheetLink!==undefined&&!isDemo()){configureFinanceSheet();return;}
-      if(data.result){resultView=data.result;$('#results').innerHTML=renderResults();$('#results').querySelector(`[data-result="${resultView}"]`).focus();return;}
+      if(data.mode!==undefined){showWorkspace(isDemo()?'live':'demo');return;}
+      if(data.rail){
+        if(data.rail==='review'){
+          if(active)$('#receipt-title').focus();
+          else beginReview(initialResultView());
+          return;
+        }
+        if(active)leaveReceipt();
+        if(data.rail==='files'){
+          const files=$('#batch-files');
+          files.open=true;
+          files.querySelector('summary').focus();
+        }else if(data.rail==='export')openExport();
+        else $('[data-result][aria-pressed="true"]')?.focus();
+        return;
+      }
+      if(data.nextStep){
+        if(data.nextStep==='files'){
+          const files=$('#batch-files');
+          files.open=true;
+          const input=data.fileKind?files.querySelector(`[data-import="${data.fileKind}"]:enabled`):null;
+          (input??files.querySelector('summary')).focus();
+          input?.click();
+        }else if(data.nextStep==='check'){
+          checkBank().catch(error=>notify(error.message,true));
+        }else if(data.nextStep==='export'){
+          openExport();
+        }else{
+          beginReview(data.nextStep);
+        }
+        return;
+      }
+      if(data.result){resultView=data.result;issueFilter='';$('#results').innerHTML=renderResults();$('#batch-rail').innerHTML=renderBatchRail('review',exportable().length);$('#results').querySelector(`[data-result="${resultView}"]`).focus();return;}
       if(data.runExisting!==undefined){checkBank().catch(error=>notify(error.message,true));return;}
       if(data.adviceTemplate!==undefined){download('TME-Payment-Advice-Template.csv',C.csv([C.columns.advice]),'text/csv');return;}
       if(data.receipt){openReceipt(data.receipt);return;}
-      if(data.close!==undefined){$('#receipt-dialog').close();active=null;return;}
-      if(data.remove!==undefined || data.add!==undefined){working=readWorking();if(data.add!==undefined)working.push({input:'',cash:'',credit:'',deduction:''});else working.splice(Number(data.remove),1);renderReceipt();return;}
-      if(data.exclude!==undefined){receiptDecision('excluded');return;}
+      if(data.receiptStep!==undefined&&active){
+        const next=reviewQueue[reviewQueue.indexOf(active.key)+Number(data.receiptStep)];
+        if(next){if(!state.reviews[active.key]&&!isIgnored(active))rememberReceipt();openReceipt(next);}
+        return;
+      }
+      if(data.close!==undefined){leaveReceipt();return;}
+      if(data.reviewLater!==undefined&&active){
+        const next=reviewQueue.slice(reviewQueue.indexOf(active.key)+1).find(key=>!state.reviews[key]);
+        const draft=rememberReceipt();
+        save({...state,deferred:{...state.deferred,[active.key]:draft}},results);
+        if(next)openReceipt(next);
+        else{leaveReceipt();notify('Draft saved for review.');}
+        return;
+      }
+      if(data.partialChoice!==undefined&&partialOffer){
+        receiptChoice='partial';
+        editorOpen=false;
+        working=[{input:invoiceLabel(partialOffer.invoice),cash:amount(partialOffer.allocation.cash),credit:'',deduction:''}];
+        renderReceipt();
+        $('#confirm-match').focus();
+        return;
+      }
+      if(data.findInvoice!==undefined&&active){
+        saveDraft();
+        const usingSuggestion=receiptChoice==='partial'&&working[0]?.cash===amount(partialOffer.allocation.cash);
+        if(usingSuggestion)working=[];
+        if(!working.some(line=>!line.input))working.push({input:'',cash:'',credit:'',deduction:''});
+        receiptChoice='allocation';
+        editorOpen=true;
+        renderReceipt();
+        $('#receipt-form .allocation:last-child input')?.focus();
+        return;
+      }
+      if(data.edit!==undefined){
+        saveDraft();
+        editorOpen=!editorOpen;
+        if(editorOpen&&!working.length)working=[{input:'',cash:'',credit:'',deduction:''}];
+        renderReceipt();
+        (editorOpen&&$('[data-partial-cash]')||$('#receipt-form [data-edit]')).focus();
+        return;
+      }
+      if(data.remove!==undefined || data.add!==undefined){saveDraft();if(data.add!==undefined)working.push({input:'',cash:'',credit:'',deduction:''});else working.splice(Number(data.remove),1);renderReceipt();if(data.add!==undefined)$('#receipt-form .allocation:last-child input')?.focus();return;}
+      if(data.ignore!==undefined){receiptDecision('excluded');return;}
       if(data.reopen!==undefined){receiptDecision('open');return;}
+      if(data.exportToggle!==undefined){
+        if(!exportOpen)openExport();
+        else{exportOpen=false;$('#or-export').outerHTML=renderORExport();$('#batch-rail').innerHTML=renderBatchRail('review',exportable().length);$('[data-export-toggle]')?.focus();}
+        return;
+      }
       if(button.id==='backup'){download(`TME-workspace-${stamp().slice(0,10)}.json`,JSON.stringify(state),'application/json');return;}
       if(data.newBatch!==undefined){
+        exportOpen=false;
         if(isDemo()){
-          save(demo.create());completed=true;progressLabel='';resultView='success';notify('');render();return;
+          save(demo.create());drafts.clear();completed=true;progressLabel='';resultView=initialResultView();filesOpen=false;issueFilter='';receiptQuery='';notify('');render();return;
         }
         if(!window.confirm('Start a new batch? The current files and reviews will download as a backup.'))return;
         download(`TME-workspace-${stamp().slice(0,10)}.json`,JSON.stringify(state),'application/json');
-        save({...current(),batches:state.batches});completed=false;progressLabel='';extrasOpen=false;$('#advanced').open=false;notify('');render();return;
+        save({...current(),batches:state.batches});drafts.clear();completed=false;progressLabel='';extrasOpen=false;filesOpen=false;issueFilter='';receiptQuery='';resultView='success';$('#advanced').open=false;notify('');render();return;
       }
       if(data.reviewCsv!==undefined){reviewCsv();return;}
       if(data.batchCsv!==undefined){download('TME-Export-Log.csv',C.csv([['BatchId','CreatedAt','TransactionCount','Amount','Status','ImportedAt'],...state.batches.map(batch=>[batch.id,batch.at,batch.keys.length,batch.total/100,'Test',''])]),'text/csv');return;}
@@ -475,6 +811,17 @@
 
   document.addEventListener('change',async event=>{
     const input=event.target;
+    if(input.dataset.candidate!==undefined&&active){
+      const item=active.candidates[Number(input.dataset.candidate)];
+      if(!item)return;
+      saveDraft();
+      const label=invoiceLabel(item);
+      working=working.filter(line=>line.input!==label);
+      if(input.checked)working.push({input:label,cash:amount(item.outstanding),credit:'',deduction:''});
+      if(editorOpen){renderReceipt();$(`[data-candidate="${input.dataset.candidate}"]`)?.focus();}else updateDraftBalance();
+      return;
+    }
+    if(input.id==='issue-filter'){issueFilter=input.value;$('#receipt-list').innerHTML=renderReceiptList();return;}
     if(!input.dataset.import&&input.id!=='restore')return;
     try {
       if(input.dataset.import){await importSource(input,input.dataset.import);return;}
@@ -484,25 +831,31 @@
       const next=decode(JSON.parse(await input.files[0].text()));
       const issues=C.validate(next);
       if(issues.length)throw new Error(issues.slice(0,5).join('\n'));
-      save(next);completed=Boolean(next.checked&&ready());render();notify('Backup restored.');
+      save(next);drafts.clear();completed=Boolean(next.checked&&ready());resultView=initialResultView();render();notify('Backup restored.');
     }catch(error){notify(error.message,true);}
     finally{input.value='';}
   });
+  document.addEventListener('input',event=>{
+    if(event.target.id==='receipt-search'){receiptQuery=event.target.value;$('#receipt-list').innerHTML=renderReceiptList();}
+    if(event.target.closest('.allocation, [data-partial-cash]'))updateDraftBalance();
+  });
+  $('#receipt-dialog').addEventListener('cancel',event=>{event.preventDefault();leaveReceipt();});
+  $('#receipt-dialog').addEventListener('close',event=>{if(!event.target.open)active=null;});
   document.addEventListener('submit',event=>{
     if(!['receipt-form','export-form'].includes(event.target.id))return;
     event.preventDefault();
     try{if(event.target.id==='receipt-form')receiptDecision('approved');else createBatch(event.target);}
-    catch(error){if(event.target.id==='receipt-form'){const notice=$('#receipt-notice');notice.hidden=false;notice.textContent=error.message;}else notify(error.message,true);}
+    catch(error){if(event.target.id==='receipt-form'){const notice=$('#receipt-notice');notice.classList.add('warn');notice.hidden=false;notice.textContent=error.message;}else notify(error.message,true);}
   });
   document.addEventListener('toggle',event=>{
     const detail=event.target;
     if(!detail.isConnected)return;
     if(detail.id==='advanced')extrasOpen=detail.open;
-    if(detail.dataset.issue){if(detail.open)openIssues.add(detail.dataset.issue);else openIssues.delete(detail.dataset.issue);}
+    if(detail.id==='batch-files'&&completed&&busy!=='bank')filesOpen=detail.open;
   },true);
   window.addEventListener('storage',event=>{if(event.key===storageKey()){persistError='This batch changed in another tab. Reload this page.';notify(persistError,true);}});
   recalculate();
   completed=Boolean(state.checked&&ready());
-  if(completed&&!results.some(success))resultView='fail';
+  resultView=initialResultView();
   render();
 })();
