@@ -427,3 +427,11 @@ body.reviewing .status-note{display:none}
   .outlet-row .chip{grid-column:1/-1}
 }
 .outlet-detail .text-button{justify-self:start}
+
+/* Split options */
+.split-options{display:grid;gap:6px;margin-bottom:10px}
+.split-option{display:grid;gap:2px;text-align:left;padding:9px 12px;border:1px solid var(--border);border-radius:9px;background:#fff;color:var(--ink);font:inherit;cursor:pointer;transition:background-color .16s,border-color .16s}
+.split-option:hover{background:#f3f7fc}
+.split-option[aria-pressed=true]{border-color:var(--teal);background:#e8f1fb;box-shadow:inset 3px 0 0 var(--teal)}
+.split-title{font-weight:700;font-size:.88rem}
+.split-option small{color:var(--muted);font-size:.78rem}

@@ -395,8 +395,65 @@
         row.reason='Payer has related accounts. Payment Advice is needed to allocate this receipt.';
       }
     }
+    for(const row of results.filter(row=>row.category==='outlet-advice'&&row.payerCodes?.length)){
+      const pool=invoices.filter(item=>row.payerCodes.includes(item.code)&&dated(item,row.bank)&&unallocated(item));
+      const natural=[];
+      const byMonth=new Map();
+      for(const item of pool){const month=(item.date||'').slice(0,7);if(!month)continue;if(!byMonth.has(month))byMonth.set(month,[]);byMonth.get(month).push(item);}
+      for(const [month,items] of byMonth)if(sum(items.map(item=>item.outstanding))===row.bank.amount)natural.push({items,label:`All ${new Date(month+'-01T00:00:00Z').toLocaleDateString('en-GB',{month:'short',year:'numeric',timeZone:'UTC'})} invoices`});
+      const oldest=[...pool].sort((a,b)=>(a.date||'').localeCompare(b.date||'')||a.number.localeCompare(b.number));
+      let running=0;
+      for(let index=0;index<oldest.length&&running<row.bank.amount;index++){running+=oldest[index].outstanding;if(running===row.bank.amount)natural.push({items:oldest.slice(0,index+1),label:'Oldest invoices first'});}
+      const signature=items=>items.map(invoiceKey).sort().join(',');
+      const seen=new Set();
+      const labelled=[...natural,...splitOptions(pool,row.bank.amount).map(items=>({items,label:''}))].filter(option=>{const key=signature(option.items);if(seen.has(key))return false;seen.add(key);return true;}).slice(0,4);
+      const options=labelled.map(option=>option.items);
+      if(!options.length)continue;
+      row.splitLabels=labelled.map(option=>option.label);
+      const outlets=set=>new Set(set.map(item=>item.code)).size;
+      if(options.length===1){
+        const items=options[0];
+        for(const item of items)reserved.add(invoiceKey(item));
+        row.category='suggested-split';
+        row.reason=`Only one combination of open invoices adds up to the receipt: ${items.length} invoice${items.length===1?'':'s'} across ${outlets(items)} account${outlets(items)===1?'':'s'}. Confirm it matches the payer’s records.`;
+        row.allocations=items.map(item=>allocation(item,item.outstanding));
+        row.candidates=items;
+        row.compared=row.bank.amount;
+      }else{
+        row.category='split-options';
+        row.splitOptions=options;
+        row.candidates=[...new Set(options.flat())];
+        row.compared=row.bank.amount;
+        row.reason=`${options.length>=4?'Several':options.length} combinations of open invoices add up to the receipt. Choose the one that matches the payer’s records.`;
+      }
+    }
     for (const row of results){delete row.open;delete row.amountOnly;}
     return results;
+  }
+
+  function splitOptions(pool,target){
+    const items=pool.filter(item=>item.outstanding>0&&item.outstanding<=target).sort((a,b)=>b.outstanding-a.outstanding||(a.date||'').localeCompare(b.date||''));
+    if(!items.length||items.length>70)return [];
+    const suffix=items.map((_,index)=>sum(items.slice(index).map(item=>item.outstanding)));
+    const found=[], picked=[];
+    let steps=0;
+    const walk=(index,left)=>{
+      if(found.length>=4||++steps>400000)return;
+      if(left===0){found.push([...picked]);return;}
+      if(index>=items.length||suffix[index]<left)return;
+      for(let next=index;next<items.length;next++){
+        const value=items[next].outstanding;
+        if(value>left)continue;
+        if(suffix[next]<left)return;
+        picked.push(items[next]);
+        walk(next+1,left-value);
+        picked.pop();
+        if(found.length>=4||steps>400000)return;
+      }
+    };
+    walk(0,target);
+    if(steps>400000)return [];
+    return found.map(set=>set.sort((a,b)=>(a.date||'').localeCompare(b.date||'')||a.number.localeCompare(b.number)));
   }
 
   function approvalIssue(result, chosen, data, accepted) {

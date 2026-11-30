@@ -14,8 +14,8 @@
   const sourceLabels={debtors:'Debtor List',invoices:'Outstanding Invoice List',credits:'Credit Note',bank:'Bank Statement',advice:'Outlet Details'};
   const statuses={matched:['Invoice matched','good'],suggested:['Possible matches','info'],partial:['Partial payments','warn'],multiple:['Multiple invoices','info'],group:['Group payment','info'],deduction:['Credit note deduction','warn'],advice:['Payment advice needed','warn'],ambiguous:['Ambiguous match','warn'],duplicate:['Possible duplicates','bad'],'invoice-missing':['Invoices missing from outstanding list','warn'],'invoice-date':['Invoice dated after payment','warn'],'amount-mismatch':['Invoice and payment amounts differ','warn'],'outlet-advice':['Outlet allocation needs payment advice','info'],'advice-reference':['Ambiguous payment advice reference','warn'],'advice-document':['Unverified invoice or debtor on payment advice','warn'],'advice-amount':['Payment advice total differs','warn'],'advice-allocation':['Invalid payment advice allocation','warn'],'credit-note':['Unverified credit note','warn'],'non-ar':['Payment gateway or wallet receipts','info'],unmatched:['Payer or invoice not identified','bad'],approved:['Approved','good'],excluded:['Excluded by finance','']};
   Object.assign(statuses,{'possible-cash-bill':['Possible cash bill','warn'],'likely-or':['Likely already receipted (OR)','info'],'payer-unverified':['Invoice found, payer unverified','warn'],'invoice-missing':['Customer found · no open invoice','warn'],advice:['Invoice allocation unclear','warn'],'non-ar':['Other bank receipts','info'],unmatched:['Unknown payer','bad']});
-  Object.assign(statuses,{approved:['Confirmed','good'],excluded:['Ignored','']});
-  const issueOrder=['likely-or','invoice-missing','amount-mismatch','payer-unverified','advice','outlet-advice','partial','invoice-date','advice-reference','advice-document','advice-amount','advice-allocation','credit-note','ambiguous','duplicate','non-ar','unmatched'];
+  Object.assign(statuses,{approved:['Confirmed','good'],excluded:['Ignored',''],'suggested-split':['Suggested split','info'],'split-options':['Choose a split','warn']});
+  const issueOrder=['suggested-split','split-options','likely-or','invoice-missing','amount-mismatch','payer-unverified','advice','outlet-advice','partial','invoice-date','advice-reference','advice-document','advice-amount','advice-allocation','credit-note','ambiguous','duplicate','non-ar','unmatched'];
   let filesOpen=false, issueFilter='', receiptQuery='';
   const current=()=>({format:1,debtors:[],invoices:[],credits:[],bank:[],advice:[],collections:[],reviews:{},deferred:{},batches:[],source:'',uploads:{},checked:false});
   const read=()=>{try{return localStorage.getItem(storageKey());}catch{return null;}};
@@ -364,9 +364,10 @@
       else if(item.category==='advice-amount')status='differs';
       else if(['advice-reference','advice-document','advice-allocation','credit-note'].includes(item.category))status='check';
       else if(item.category==='outlet-advice')status=review?.status==='approved'?'confirmed':'waiting';
+      else if(['suggested-split','split-options'].includes(item.category))status=review?.status==='approved'?'confirmed':item.category==='suggested-split'?'suggested':'options';
       if(status)rows.push({item,status});
     }
-    const order={differs:0,check:1,waiting:2,matched:3,confirmed:4};
+    const order={suggested:0,options:1,differs:2,check:3,waiting:4,matched:5,confirmed:6};
     return rows.sort((a,b)=>order[a.status]-order[b.status]||a.item.bank.date.localeCompare(b.item.bank.date));
   }
 
@@ -374,7 +375,7 @@
     const rows=outletRows();
     const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
     const waiting=rows.filter(row=>row.status==='waiting');
-    const labels={waiting:['Waiting','warn'],matched:['Matched ✓','good'],confirmed:['Confirmed ✓','good'],differs:['Total differs','bad'],check:['Check advice','bad']};
+    const labels={suggested:['Suggested split','info'],options:['Choose a split','warn'],waiting:['Waiting','warn'],matched:['Matched ✓','good'],confirmed:['Confirmed ✓','good'],differs:['Total differs','bad'],check:['Check advice','bad']};
     const groups=new Map();
     for(const line of state.advice){const ref=line.reference.toUpperCase();if(!groups.has(ref))groups.set(ref,[]);groups.get(ref).push(line);}
     const files=[
@@ -387,7 +388,7 @@
       const review=state.reviews[item.key];
       const allocations=review?.allocations?.length?review.allocations:item.allocations;
       const detail=allocations.length?`<ul class="outlet-lines">${allocations.map(line=>{const [,code,,number]=line.key.split('|');return `<li><span><strong>${escape(number)}</strong><small>${escape(debtors.get(code)??code)}</small></span><strong class="money">${money(line.cash)}</strong></li>`;}).join('')}</ul>`:`<p class="muted">${escape(explain(item))}${bankReference(item)?` Use bank reference <strong>${escape(bankReference(item))}</strong> in the advice or template.`:''}</p>`;
-      return `<details class="outlet-row" data-outlet="${item.key}" ${open?'open':''}><summary><span class="outlet-payer">${escape(payerLabel(item,debtors))}<small>${escape(displayDate(item.bank.date))}</small></span><span class="outlet-ref">${escape(bankReference(item)||'—')}</span><strong class="money">${money(item.bank.amount)}</strong><span class="chip ${tone}">${label}</span></summary><div class="outlet-detail">${detail}<p class="muted outlet-memo">${escape(item.bank.memo)}</p>${status==='matched'?`<button type="button" class="text-button" data-receipt="${item.key}">Confirm in review</button>`:''}</div></details>`;
+      return `<details class="outlet-row" data-outlet="${item.key}" ${open?'open':''}><summary><span class="outlet-payer">${escape(payerLabel(item,debtors))}<small>${escape(displayDate(item.bank.date))}</small></span><span class="outlet-ref">${escape(bankReference(item)||'—')}</span><strong class="money">${money(item.bank.amount)}</strong><span class="chip ${tone}">${label}</span></summary><div class="outlet-detail">${detail}<p class="muted outlet-memo">${escape(item.bank.memo)}</p>${['matched','suggested','options'].includes(status)?`<button type="button" class="text-button" data-receipt="${item.key}">${status==='options'?'Choose in review':'Confirm in review'}</button>`:''}</div></details>`;
     };
     return `<section class="outlet-page" aria-labelledby="outlet-title">
       <div class="outlet-head"><div><h2 id="outlet-title" tabindex="-1">Outlet details</h2><p class="muted">Upload how a head-office payment splits across outlets and invoices. The bank check re-runs after each upload.</p></div><button type="button" class="button secondary" data-rail="payments">Back to payments</button></div>
@@ -483,7 +484,7 @@
     if(!rows.length)return `<div class="empty">${resultView==='fail'&&!items.length?'All reviews complete.':'No matching receipts.'}</div>`;
     return `<div class="result-list transaction-list"><table class="ledger transactions"><thead><tr><th scope="col">Date</th><th scope="col" class="payer-head"><span class="payer-cell">${selectable.length?`<input type="checkbox" class="row-select" data-select-all aria-label="Select all ${selectable.length} shown" ${allSelected?"checked":""}>`:""}<span>Payer</span></span></th><th scope="col" class="money">Received</th><th scope="col" class="money">Difference</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead><tbody>${rows.map(item=>{
       const review=state.reviews[item.key];
-      const brief={'likely-or':'Likely OR','invoice-missing':'Customer found · no open invoice','amount-mismatch':'Amount differs','payer-unverified':'Payer unverified','outlet-advice':'Need payment advice',advice:'Allocation unclear',unmatched:'Unknown payer'};
+      const brief={'likely-or':'Likely OR','invoice-missing':'Customer found · no open invoice','amount-mismatch':'Amount differs','payer-unverified':'Payer unverified','outlet-advice':'Need payment advice','suggested-split':'Suggested split','split-options':'Choose a split',advice:'Allocation unclear',unmatched:'Unknown payer'};
       const status=item.category==='ignored'?`<span class="chip">${escape(item.reason.replace(' payout skipped.',''))}</span>`:review?chip(review.status):success(item)?'<span class="chip info">To confirm</span>':brief[item.category]?`<span class="chip ${statuses[item.category][1]}">${escape(brief[item.category])}</span>`:chip(item.category);
       const label=payerLabel(item,debtors);
       const compared=receiptComparison(item);
@@ -600,7 +601,7 @@
           <div class="decision-title"><span class="decision-marker" aria-hidden="true"></span><div><h4>${working.some(line=>line.input)||candidates.length?'Match invoices':'Find an invoice'}</h4>
           ${!success(active)||active.category==='possible-cash-bill'?`<p class="receipt-reason">${escape(reason)}</p>`:''}</div></div>
           <div class="decision-content">
-            ${!editorOpen?renderInvoiceChoices(candidates,debtors):renderAllocationEditor()}
+            ${!editorOpen&&active.splitOptions?.length?renderSplitOptions(active,debtors):''}${!editorOpen?renderInvoiceChoices(candidates,debtors):renderAllocationEditor()}
             <div class="decision-values"><div><small>Applied to invoices</small><strong id="draft-total">—</strong></div><p id="balance-message" aria-live="polite"><small id="balance-label">Left to match</small><strong id="draft-remaining">—</strong></p></div>
             <div class="actions"><button class="button primary" id="confirm-match">${hasNext?'Confirm & next':'Confirm match'}</button>
             <button type="button" class="text-button" data-edit aria-expanded="${editorOpen}">${editorOpen?'Done editing':working.some(line=>line.input)?'Edit amounts':'Find invoice'}</button></div>
@@ -624,6 +625,17 @@
       <p id="partial-warning" class="receipt-reason" role="status" hidden></p>
       <div class="actions"><button class="button primary" id="confirm-match">Confirm partial payment</button><button type="button" class="text-button" data-edit aria-expanded="${editorOpen}">${editorOpen?'Done editing':'Edit amount'}</button></div>
       </div></section>`;
+  }
+
+  function renderSplitOptions(receipt,debtors){
+    const chosen=new Set(working.map(line=>line.input));
+    return `<div class="split-options" role="group" aria-label="Possible splits">${receipt.splitOptions.map((items,index)=>{
+      const on=items.length===chosen.size&&items.every(item=>chosen.has(invoiceLabel(item)));
+      const accounts=new Set(items.map(item=>item.code));
+      const names=[...accounts].map(code=>debtors.get(code)??code);
+      const label=receipt.splitLabels?.[index];
+      return `<button type="button" class="split-option" data-split-option="${index}" aria-pressed="${on}"><span class="split-title">Option ${index+1}${label?` · ${escape(label)}`:''}</span><small>${countLabel(items.length,'invoice')} · ${countLabel(accounts.size,'account')} · ${escape(names.slice(0,2).join(', '))}${names.length>2?` +${names.length-2}`:''}</small></button>`;
+    }).join('')}</div>`;
   }
 
   function renderInvoiceChoices(candidates,debtors){
@@ -919,6 +931,13 @@
     try{
       if(data.outletTemplate!==undefined){outletTemplate();return;}
       if(data.removeAdvice){removeAdvice(data.removeAdvice).catch(error=>notify(error.message,true));return;}
+      if(data.splitOption!==undefined&&active?.splitOptions){
+        const items=active.splitOptions[Number(data.splitOption)]??[];
+        working=items.map(item=>({input:invoiceLabel(item),cash:amount(item.outstanding),credit:'',deduction:''}));
+        panelMotion='choice';renderReceipt();
+        $(`[data-split-option="${data.splitOption}"]`)?.focus();
+        return;
+      }
       if(data.bulk){bulkDecision(data.bulk);return;}
       if(data.bulkClear!==undefined){selected.clear();$('#receipt-list').innerHTML=renderReceiptList();return;}
       if(data.bulkUndo!==undefined){undoBulk();return;}
