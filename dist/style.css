@@ -246,3 +246,6 @@
   .decision-content{margin-left:0}
   .decision-values{padding-inline:2px}
 }
+
+.source-line{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+.outlet-source small{font-size:.78rem}

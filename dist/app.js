@@ -11,7 +11,7 @@
   const required=['debtors','invoices'];
   const accountingSources=[...required,'credits'];
   const sheets=[...accountingSources,'bank','advice'];
-  const sourceLabels={debtors:'Debtor List',invoices:'Outstanding Invoice List',credits:'Credit Note',bank:'Bank Statement',advice:'Payment Advice'};
+  const sourceLabels={debtors:'Debtor List',invoices:'Outstanding Invoice List',credits:'Credit Note',bank:'Bank Statement',advice:'Outlet Details'};
   const statuses={matched:['Invoice matched','good'],suggested:['Possible matches','info'],partial:['Partial payments','warn'],multiple:['Multiple invoices','info'],group:['Group payment','info'],deduction:['Credit note deduction','warn'],advice:['Payment advice needed','warn'],ambiguous:['Ambiguous match','warn'],duplicate:['Possible duplicates','bad'],'invoice-missing':['Invoices missing from outstanding list','warn'],'invoice-date':['Invoice dated after payment','warn'],'amount-mismatch':['Invoice and payment amounts differ','warn'],'outlet-advice':['Outlet allocation needs payment advice','info'],'advice-reference':['Ambiguous payment advice reference','warn'],'advice-document':['Unverified invoice or debtor on payment advice','warn'],'advice-amount':['Payment advice total differs','warn'],'advice-allocation':['Invalid payment advice allocation','warn'],'credit-note':['Unverified credit note','warn'],'non-ar':['Payment gateway or wallet receipts','info'],unmatched:['Payer or invoice not identified','bad'],approved:['Approved','good'],excluded:['Excluded by finance','']};
   Object.assign(statuses,{'possible-cash-bill':['Possible cash bill','warn'],'likely-or':['Likely already receipted (OR)','info'],'payer-unverified':['Invoice found, payer unverified','warn'],advice:['Invoice allocation unclear','warn'],'non-ar':['Other bank receipts','info'],unmatched:['Payer and invoice unverified','bad']});
   Object.assign(statuses,{approved:['Confirmed','good'],excluded:['Ignored','']});
@@ -129,7 +129,7 @@
   const reviewLocked=()=>Object.keys(state.reviews).length>0;
 
   function fileButton(kind, text, disabled){
-    const label=text==='Upload'||text==='Replace'?`${text} ${sourceLabels[kind]}`:text;
+    const label=['Upload','Replace','Add another'].includes(text)?`${text} ${sourceLabels[kind]}`:text;
     return `<label class="file ${disabled?'disabled':''}"><span class="button secondary">${text}</span><input type="file" data-import="${kind}" aria-label="${label}" accept="${sourceFormat[kind]}" ${disabled?'disabled':''}></label>`;
   }
 
@@ -181,6 +181,12 @@
     </nav>`;
   }
 
+  function renderOutletSource(unlocked,outletCount){
+    const loaded=outletCount>0;
+    const status=loaded?`✓ ${isDemo()?'Loaded':'Uploaded'} · ${countLabel(outletCount,'payment advice')}`:busy==='advice'?'Reading file…':unlocked?'Optional · AEON-style payment details':'Upload the Debtor List and Outstanding Invoice List first';
+    return `<div class="source outlet-source ${loaded?'done':''}"><h3 class="source-name">Outlet Details (optional)</h3><div class="source-status ${loaded?'good':''}">${escape(status)}</div>${isDemo()?'':`<div class="actions">${fileButton('advice',loaded?'Add another':'Upload',Boolean(busy)||!unlocked)}<button type="button" class="text-button" data-advice-template>CSV template</button></div><small class="muted">Collection Advice PDF, Excel or CSV</small>`}</div>`;
+  }
+
   function render(){
     if($('#advanced')?.open)extrasOpen=true;
     const count=required.filter(kind=>state.uploads[kind]).length;
@@ -199,8 +205,9 @@
     $('#workspace-mode').textContent=isDemo()?'Demo':'Live batch';
     modeButton.textContent=isDemo()?'Open Live Batch':'Back to Demo';
     modeButton.disabled=Boolean(busy);
-    const fileKinds=[...required,'bank',...(state.uploads.credits?['credits']:[])];
-    const shortFiles={debtors:'Debtors',invoices:'Invoices',bank:'Bank',credits:'Credit notes'};
+    const fileKinds=[...required,'bank',...(state.uploads.credits?['credits']:[]),...(state.uploads.advice||state.collections.length||state.advice.length?['advice']:[])];
+    const shortFiles={debtors:'Debtors',invoices:'Invoices',bank:'Bank',credits:'Credit notes',advice:'Outlet details'};
+    const outletCount=state.collections.length+new Set(state.advice.map(row=>row.reference.toUpperCase())).size;
     $('#screen').innerHTML=`${renderNextStep(showResults,unlocked,exportReady.length)}
     <details class="file-panel" id="batch-files" ${!collapsed||filesOpen?'open':''}><summary><span class="file-heading">Batch files</span><span class="file-pills">${fileKinds.map(kind=>`<span class="file-pill ${state.uploads[kind]?'loaded':''}" title="${escape(state.uploads[kind]??sourceLabels[kind])}">${state.uploads[kind]?'✓ ':''}${shortFiles[kind]}</span>`).join('')}</span><span class="file-chevron" aria-hidden="true">⌄</span></summary><div class="file-content">
       <section class="panel" aria-labelledby="source-title"><div class="panel-head"><h2 id="source-title">${isDemo()?'Accounting files':'Upload accounting files'}</h2><span class="counter">${isDemo()?'Sample data':`${count} of ${required.length} required files uploaded`}</span></div><div class="panel-body">
@@ -208,10 +215,9 @@
         const loaded=state.uploads[kind];
         const optional=kind==='credits';
         return `<div class="source ${loaded?'done':''}"><h3 class="source-name">${sourceLabels[kind]}${optional?' (optional)':''}</h3><div class="source-status ${loaded?'good':''}" ${loaded?`title="${escape(loaded)}"`:''}>${loaded?`✓ ${isDemo()?'Loaded':'Uploaded'} · ${countLabel(state[kind].length,'record')}`:busy===kind?'Reading file…':optional?'Optional':'Awaiting upload'}</div>${isDemo()?'':`<div class="actions">${fileButton(kind,loaded?'Replace':'Upload',Boolean(busy)||Boolean(loaded&&reviewLocked()))}</div>`}</div>`;
-      }).join('')}</div></div></section>
+      }).join('')}${renderOutletSource(unlocked,outletCount)}</div></div></section>
       <section class="panel" aria-labelledby="bank-title"><div class="panel-head"><h2 id="bank-title">${isDemo()?'Bank statement':'Upload bank statement'}</h2>${completed?'<span class="counter">✓ Check complete</span>':''}</div><div class="panel-body">
         ${isDemo()?`<div class="bank-actions"><button type="button" class="button secondary" data-run-existing ${busy?'disabled':''}>Run Sample Check</button><span class="formats">Sample bank statement · ${countLabel(state.bank.length,'receipt')}</span></div>`:unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'Replace Statement':'Upload Statement',Boolean(busy)||reviewLocked())}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>Check ${state.bank.length} Loaded Receipts</button>`:''}<span class="formats">Public Bank PDF, Excel or CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','Upload Statement',true)}<p class="bank-wait">${count===required.length?'Correct the accounting files to continue.':'Upload the Debtor List and Outstanding Invoice List first.'}</p></div>`}
-        ${!isDemo()&&unlocked?`<div class="bank-advice actions">${fileButton('advice','Upload Payment Advice',Boolean(busy))}<span class="muted">${state.collections.length?`✓ ${countLabel(state.collections.length,'Collection Advice PDF')} loaded`:state.advice.length?`✓ ${countLabel(state.advice.length,'payment advice line')} loaded`:'Collection Advice PDF, Excel or CSV'}</span><button type="button" class="text-button" data-advice-template>CSV template</button></div>`:''}
         <div id="progress" class="progress" ${busy==='bank'||completed?'':'hidden'}><div class="progress-label"><span id="progress-label">${escape(progressLabel||'Check complete')}</span><span id="progress-value">${completed&&busy!=='bank'?100:progress}%</span></div><div class="track" role="progressbar" aria-label="Reconciliation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${completed&&busy!=='bank'?100:progress}"><div id="progress-bar" class="bar" style="width:${completed&&busy!=='bank'?100:progress}%"></div></div></div>
       </div></section></div></details>
       <div class="work-area"><div id="results">${showResults?renderResults():''}</div><aside class="batch-sidebar" aria-label="Batch tools">
@@ -238,7 +244,7 @@
   function renderCollections(){
     if(!state.collections.length)return '';
     const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
-    return `<section class="panel advice-panel" aria-labelledby="advice-title"><div class="panel-head"><h2 id="advice-title">Payment advice</h2></div><div class="panel-body issue-groups">${state.collections.map(report=>{
+    return `<section class="panel advice-panel" aria-labelledby="advice-title"><div class="panel-head"><h2 id="advice-title">Outlet details</h2></div><div class="panel-body issue-groups">${state.collections.map(report=>{
       const check=C.reviewCollection(report,state);
       return `<details class="issue-group collection"><summary><span class="advice-payer">${escape(report.company||report.name||'Collection Advice PDF')}</span><span class="advice-summary"><strong>${money(report.total)}</strong><span class="chip ${check.bank?'good':'warn'}">${check.bank?'Bank matched':'Needs review'}</span></span></summary><div class="collection-body">
         <p class="muted">${check.bank?`One bank payment covers ${countLabel(new Set(check.allocations.map(line=>line.key)).size,'invoice')}.`:escape(check.reason)}</p>
