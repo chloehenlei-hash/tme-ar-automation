@@ -334,3 +334,31 @@ body.reviewing .status-note{display:none}
 .review-position{background:#e6edf6;color:#30537d}
 .review-main .decision-heading{font-size:clamp(1.2rem,2vw,1.7rem)}
 .review-topline{margin-bottom:16px}
+
+/* Motion: short, calm transitions between states */
+:root{--ease:cubic-bezier(.2,.8,.2,1)}
+.button,.status-card,.icon-button,.decision-row,.text-button,.result-tab,.file-pill,.transactions tbody tr,.invoice-option,.batch-rail li button{transition:background-color .16s,border-color .16s,box-shadow .16s,transform .12s,color .16s}
+.button:active:not(:disabled),.status-card:active,.icon-button:active:not(:disabled),.decision-row:active{transform:scale(.98)}
+.status-card:hover{transform:translateY(-1px);box-shadow:0 4px 14px #14202e14}
+.file-chevron{transition:transform .22s var(--ease)}
+#receipt-dialog[open]{animation:panel-in .3s var(--ease)}
+#receipt-dialog.closing{animation:panel-out .19s ease-in forwards}
+@keyframes panel-in{from{transform:translateX(48px);opacity:0}to{transform:none;opacity:1}}
+@keyframes panel-out{to{transform:translateX(48px);opacity:0}}
+.review-main.swap-next{animation:swap-next .26s var(--ease)}
+.review-main.swap-back{animation:swap-back .26s var(--ease)}
+.review-main.choice .decision-selected{animation:rise .24s var(--ease)}
+@keyframes swap-next{from{transform:translateX(22px);opacity:0}to{transform:none;opacity:1}}
+@keyframes swap-back{from{transform:translateX(-22px);opacity:0}to{transform:none;opacity:1}}
+@keyframes rise{from{transform:translateY(8px);opacity:0}to{transform:none;opacity:1}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.list-enter .transactions tbody tr{animation:rise .26s var(--ease) both}
+.list-enter .transactions tbody tr:nth-child(2){animation-delay:.02s}.list-enter .transactions tbody tr:nth-child(3){animation-delay:.04s}.list-enter .transactions tbody tr:nth-child(4){animation-delay:.06s}.list-enter .transactions tbody tr:nth-child(5){animation-delay:.08s}.list-enter .transactions tbody tr:nth-child(n+6){animation-delay:.1s}
+.status-count.bump-up,.status-count.bump-down{display:inline-block;animation:bump .5s var(--ease)}
+@keyframes bump{0%{transform:scale(1)}35%{transform:scale(1.22)}100%{transform:scale(1)}}
+#notice.pop,.callout:not([hidden]){animation:rise .25s var(--ease)}
+.work-area.reveal>*{animation:rise .38s var(--ease) both}.work-area.reveal>*:nth-child(2){animation-delay:.08s}
+.bank-memo[open]>p,.advice-source[open]>*:not(summary),.collection[open]>.collection-body,.export-held[open]>ul{animation:fade .2s ease}
+.export-form{animation:rise .22s var(--ease)}
+.transactions tbody tr.is-active{transition:background-color .2s,box-shadow .2s}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

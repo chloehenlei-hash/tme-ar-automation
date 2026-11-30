@@ -27,6 +27,16 @@
   const drafts=new Map();
   let busy='', progress=0, progressLabel='', completed=Boolean(state.checked), extrasOpen=false;
   let exportOpen=false;
+  let closeTimer=0, panelMotion='', listMotion=false, revealResults=false, lastCounts=null;
+  const reducedMotion=()=>window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  function closePanel(){
+    const dialog=$('#receipt-dialog');
+    if(!dialog.open||dialog.classList.contains('closing'))return;
+    document.body.classList.remove('reviewing');
+    if(reducedMotion()){dialog.close();return;}
+    dialog.classList.add('closing');
+    closeTimer=setTimeout(()=>{closeTimer=0;dialog.classList.remove('closing');dialog.close();},190);
+  }
   const $=selector=>document.querySelector(selector);
   const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const currency=new Intl.NumberFormat('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -114,6 +124,7 @@
 
   function notify(text,error=false){
     const el=$('#notice');el.hidden=!text;el.className=error?'error':'';el.textContent=text;
+    if(text){el.classList.remove('pop');void el.offsetWidth;el.classList.add('pop');}
   }
 
   function chip(status){const [label,tone]=statuses[status]??[status,''];return `<span class="chip ${tone}">${escape(label)}</span>`;}
@@ -220,10 +231,11 @@
         ${isDemo()?`<div class="bank-actions"><button type="button" class="button secondary" data-run-existing ${busy?'disabled':''}>Run Sample Check</button><span class="formats">Sample bank statement · ${countLabel(state.bank.length,'receipt')}</span></div>`:unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'Replace Statement':'Upload Statement',Boolean(busy)||reviewLocked())}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>Check ${state.bank.length} Loaded Receipts</button>`:''}<span class="formats">Public Bank PDF, Excel or CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','Upload Statement',true)}<p class="bank-wait">${count===required.length?'Correct the accounting files to continue.':'Upload the Debtor List and Outstanding Invoice List first.'}</p></div>`}
         <div id="progress" class="progress" ${busy==='bank'||completed?'':'hidden'}><div class="progress-label"><span id="progress-label">${escape(progressLabel||'Check complete')}</span><span id="progress-value">${completed&&busy!=='bank'?100:progress}%</span></div><div class="track" role="progressbar" aria-label="Reconciliation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${completed&&busy!=='bank'?100:progress}"><div id="progress-bar" class="bar" style="width:${completed&&busy!=='bank'?100:progress}%"></div></div></div>
       </div></section></div></details>
-      <div class="work-area"><div id="results">${showResults?renderResults():''}</div><aside class="batch-sidebar" aria-label="Batch tools">
+      <div class="work-area ${revealResults&&!reducedMotion()?'reveal':''}"><div id="results">${showResults?renderResults():''}</div><aside class="batch-sidebar" aria-label="Batch tools">
       ${showResults?renderORExport(exportReady):''}
       ${renderCollections()}
       <details id="advanced" class="advanced" ${extrasOpen?'open':''}><summary>${isDemo()?'Batch history':'Finance tools'}</summary>${isDemo()?'':`<div class="actions"><a href="${escape(financeSheet||sheetsLanding)}" target="_blank" rel="noopener noreferrer">${financeSheet?'Open Finance Sheet':'Open Google Sheets'}</a><button type="button" class="text-button" data-sheet-link>Set Finance Sheet Link</button><button type="button" id="backup" class="button secondary small">Download Backup</button><label class="file"><span class="button secondary small">Restore Backup</span><input type="file" id="restore" aria-label="Restore backup" accept=".json,application/json" ${busy?'disabled':''}></label></div>`}${renderExports()}</details></aside></div>`;
+    revealResults=false;
     if(persistError)notify(persistError,true);
   }
 
@@ -276,7 +288,11 @@
       ['fail','Needs Review',sets.fail.length?`${total(sets.fail)} to check`:'All reviews complete'],
       ['ignored','Ignored',sets.ignored.length?`${total(sets.ignored)} · not exported`:'Nothing ignored']
     ];
-    return cards.map(([key,label,note])=>`<button type="button" class="status-card status-${key}" data-result="${key}" aria-pressed="${key===resultView}"><span class="status-label"><span class="status-dot" aria-hidden="true"></span>${label}</span><strong class="status-count">${sets[key].length.toLocaleString('en-MY')}</strong><small class="status-note">${escape(note)}</small></button>`).join('');
+    const counts={success:sets.success.length,fail:sets.fail.length,ignored:sets.ignored.length};
+    const changed=key=>lastCounts&&lastCounts[key]!==counts[key];
+    const html=cards.map(([key,label,note])=>`<button type="button" class="status-card status-${key}" data-result="${key}" aria-pressed="${key===resultView}"><span class="status-label"><span class="status-dot" aria-hidden="true"></span>${label}</span><strong class="status-count ${changed(key)?(counts[key]>lastCounts[key]?'bump-up':'bump-down'):''}">${sets[key].length.toLocaleString('en-MY')}</strong><small class="status-note">${escape(note)}</small></button>`).join('');
+    lastCounts=counts;
+    return html;
   }
 
   function renderResults(){
@@ -288,7 +304,7 @@
       <div class="status-cards" role="group" aria-label="Receipt status">${renderStatusCards(sets)}</div>
       <div class="transaction-toolbar">
       <div class="result-tools"><input type="search" id="receipt-search" aria-label="Search receipts" placeholder="Search" value="${escape(receiptQuery)}">${resultView==='fail'?`<select id="issue-filter" aria-label="Review reason"><option value="">All reasons</option>${[...new Set([...issueOrder,...issueCounts.keys()])].filter(key=>issueCounts.has(key)).map(key=>`<option value="${key}" ${issueFilter===key?'selected':''}>${escape(statuses[key]?.[0]??key)} (${issueCounts.get(key)})</option>`).join('')}</select>`:''}</div></div>
-      <div id="receipt-list">${renderReceiptList(sets[resultView])}</div></section>`;
+      <div id="receipt-list" class="${listMotion?'list-enter':''}">${renderReceiptList(sets[resultView])}</div></section>`;
   }
 
   function payerLabel(item,debtors){
@@ -362,6 +378,8 @@
     const dialog=$('#receipt-dialog');
     const receipt=results.find(item=>item.key===key);
     if(!receipt)return;
+    if(closeTimer){clearTimeout(closeTimer);closeTimer=0;dialog.classList.remove('closing');dialog.close();}
+    if(dialog.open&&active&&active.key!==key){const from=reviewQueue.indexOf(active.key),to=reviewQueue.indexOf(key);panelMotion=to<from?'swap-back':'swap-next';}
     if(!dialog.open)reviewQueue=[...new Set(visibleReceipts().map(item=>item.key))];
     active=receipt;
     const recorded=state.reviews[key];
@@ -441,7 +459,8 @@
         <button type="button" class="decision-row" data-review-later><span class="decision-marker" aria-hidden="true"></span>Review later</button>
         <button type="button" class="text-button ignore-action" data-ignore>Ignore payment</button>`;
     }
-    $('#receipt-form').innerHTML=`<div class="review-main">${heading}${notice}${body}${bankDetails}</div>`;
+    const motion=reducedMotion()?'':panelMotion;panelMotion='';
+    $('#receipt-form').innerHTML=`<div class="review-main ${motion}">${heading}${notice}${body}${bankDetails}</div>`;
     updateDraftBalance();
   }
 
@@ -510,7 +529,7 @@
 
   function leaveReceipt(){
     if(active&&!state.reviews[active.key]&&!isIgnored(active))rememberReceipt();
-    $('#receipt-dialog').close();
+    closePanel();
     active=null;
   }
 
@@ -553,7 +572,7 @@
       if(notice){notice.classList.remove('warn');notice.textContent=message;notice.hidden=false;}
       return;
     }
-    $('#receipt-dialog').close();
+    closePanel();
     active=null;
     $('[data-result][aria-pressed="true"]')?.focus({preventScroll:true});
     notify(message);
@@ -638,6 +657,7 @@
       resultView=initialResultView();
       completed=true;
       filesOpen=false;
+      revealResults=true;
     } catch (error) {
       completed=wasComplete;
       progressLabel=wasComplete?'Check complete':'';
@@ -759,7 +779,7 @@
         }
         return;
       }
-      if(data.result){resultView=data.result;issueFilter='';$('#results').innerHTML=renderResults();$('#batch-rail').innerHTML=renderBatchRail('review',exportable().length);$('#results').querySelector(`[data-result="${resultView}"]`).focus();return;}
+      if(data.result){resultView=data.result;issueFilter='';listMotion=!reducedMotion();$('#results').innerHTML=renderResults();listMotion=false;$('#batch-rail').innerHTML=renderBatchRail('review',exportable().length);$('#results').querySelector(`[data-result="${resultView}"]`).focus();return;}
       if(data.runExisting!==undefined){checkBank().catch(error=>notify(error.message,true));return;}
       if(data.adviceTemplate!==undefined){download('TME-Payment-Advice-Template.csv',C.csv([C.columns.advice]),'text/csv');return;}
       if(data.receipt){openReceipt(data.receipt);return;}
@@ -781,6 +801,7 @@
         receiptChoice='partial';
         editorOpen=false;
         working=[{input:invoiceLabel(partialOffer.invoice),cash:amount(partialOffer.allocation.cash),credit:'',deduction:''}];
+        panelMotion='choice';
         renderReceipt();
         $('#confirm-match').focus();
         return;
@@ -792,6 +813,7 @@
         if(!working.some(line=>!line.input))working.push({input:'',cash:'',credit:'',deduction:''});
         receiptChoice='allocation';
         editorOpen=true;
+        panelMotion='choice';
         renderReceipt();
         $('#receipt-form .allocation:last-child input')?.focus();
         return;
