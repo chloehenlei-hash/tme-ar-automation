@@ -268,13 +268,25 @@
 
   const initialResultView=()=>results.some(item=>!isIgnored(item)&&!success(item))?'fail':'success';
 
+  function renderStatusCards(sets){
+    const total=list=>money(C.sum(list.map(item=>item.bank.amount)));
+    const toConfirm=sets.success.filter(item=>!state.reviews[item.key]).length;
+    const cards=[
+      ['success','Matched',toConfirm?`${total(sets.success)} · ${toConfirm} to confirm`:total(sets.success)],
+      ['fail','Needs Review',sets.fail.length?`${total(sets.fail)} to check`:'All reviews complete'],
+      ['ignored','Ignored',sets.ignored.length?`${total(sets.ignored)} · not exported`:'Nothing ignored']
+    ];
+    return cards.map(([key,label,note])=>`<button type="button" class="status-card status-${key}" data-result="${key}" aria-pressed="${key===resultView}"><span class="status-label"><span class="status-dot" aria-hidden="true"></span>${label}</span><strong class="status-count">${sets[key].length.toLocaleString('en-MY')}</strong><small class="status-note">${escape(note)}</small></button>`).join('');
+  }
+
   function renderResults(){
     const sets=resultSets();
     const issueCounts=new Map();
     for(const item of sets.fail){const key=item.category;issueCounts.set(key,(issueCounts.get(key)??0)+1);}
     if(!issueCounts.has(issueFilter))issueFilter='';
     return `<section class="panel results-panel" aria-labelledby="results-title"><div class="review-heading"><h2 id="results-title">Transactions</h2><span class="muted">${countLabel(results.length,'receipt')}</span></div>
-      <div class="transaction-toolbar"><div class="result-controls" role="group" aria-label="Receipt status">${Object.entries({success:'Matched',fail:'Needs Review',ignored:'Ignored'}).map(([key,label])=>`<button type="button" class="result-tab" data-result="${key}" aria-pressed="${key===resultView}">${label} <span>${sets[key].length}</span></button>`).join('')}</div>
+      <div class="status-cards" role="group" aria-label="Receipt status">${renderStatusCards(sets)}</div>
+      <div class="transaction-toolbar">
       <div class="result-tools"><input type="search" id="receipt-search" aria-label="Search receipts" placeholder="Search" value="${escape(receiptQuery)}">${resultView==='fail'?`<select id="issue-filter" aria-label="Review reason"><option value="">All reasons</option>${[...new Set([...issueOrder,...issueCounts.keys()])].filter(key=>issueCounts.has(key)).map(key=>`<option value="${key}" ${issueFilter===key?'selected':''}>${escape(statuses[key]?.[0]??key)} (${issueCounts.get(key)})</option>`).join('')}</select>`:''}</div></div>
       <div id="receipt-list">${renderReceiptList(sets[resultView])}</div></section>`;
   }
@@ -311,7 +323,7 @@
       const label=payerLabel(item,debtors);
       const compared=receiptComparison(item);
       const difference=compared==null?'—':money(item.bank.amount-compared);
-      return `<tr data-receipt="${item.key}"><td class="date">${displayDate(item.bank.date)}</td><td class="payer"><button type="button" data-receipt="${item.key}" aria-label="View receipt for ${escape(label)}" title="${escape(label)}">${escape(label)}</button></td><td class="money">${money(item.bank.amount)}</td><td class="money ${compared!=null&&compared!==item.bank.amount?'variance':''}">${difference}</td><td>${status}</td><td class="row-arrow" aria-hidden="true">›</td></tr>`;
+      return `<tr data-receipt="${item.key}" ${active?.key===item.key?'class="is-active" aria-current="true"':''}><td class="date">${displayDate(item.bank.date)}</td><td class="payer"><button type="button" data-receipt="${item.key}" aria-label="View receipt for ${escape(label)}" title="${escape(label)}">${escape(label)}</button></td><td class="money">${money(item.bank.amount)}</td><td class="money ${compared!=null&&compared!==item.bank.amount?'variance':''}">${difference}</td><td>${status}</td><td class="row-arrow" aria-hidden="true">›</td></tr>`;
     }).join('')}</tbody></table></div>`;
   }
 
@@ -365,7 +377,10 @@
       input:a.key.split('|').slice(1).join(' · '),cash:amount(a.cash),credit:a.credit??'',deduction:a.deduction?amount(a.deduction):''
     }));
     renderReceipt();
-    if(!dialog.open)dialog.showModal();
+    if(!dialog.open)dialog.show();
+    document.body.classList.add('reviewing');
+    for(const row of document.querySelectorAll('tr[data-receipt]')){const on=row.dataset.receipt===key;row.classList.toggle('is-active',on);on?row.setAttribute('aria-current','true'):row.removeAttribute('aria-current');}
+    document.querySelector(`tr[data-receipt="${key}"]`)?.scrollIntoView({block:'nearest'});
     dialog.querySelector('#receipt-title').focus({preventScroll:true});
   }
 
@@ -426,9 +441,7 @@
         <button type="button" class="decision-row" data-review-later><span class="decision-marker" aria-hidden="true"></span>Review later</button>
         <button type="button" class="text-button ignore-action" data-ignore>Ignore payment</button>`;
     }
-    $('#receipt-form').innerHTML=`<header class="review-masthead"><div class="brand"><span aria-hidden="true">T</span> TME Finance</div><strong class="review-mode">${isDemo()?'Demo':'Live batch'}</strong></header>
-      <div class="review-workspace">${renderBatchRail('review',exportable().length)}
-      <div class="review-main">${heading}${notice}${body}${bankDetails}</div></div>`;
+    $('#receipt-form').innerHTML=`<div class="review-main">${heading}${notice}${body}${bankDetails}</div>`;
     updateDraftBalance();
   }
 
@@ -846,7 +859,8 @@
     if(event.target.closest('.allocation, [data-partial-cash]'))updateDraftBalance();
   });
   $('#receipt-dialog').addEventListener('cancel',event=>{event.preventDefault();leaveReceipt();});
-  $('#receipt-dialog').addEventListener('close',event=>{if(!event.target.open)active=null;});
+  $('#receipt-dialog').addEventListener('close',event=>{if(!event.target.open){active=null;document.body.classList.remove('reviewing');for(const row of document.querySelectorAll('tr.is-active')){row.classList.remove('is-active');row.removeAttribute('aria-current');}}});
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&$('#receipt-dialog').open&&!event.defaultPrevented){event.preventDefault();leaveReceipt();}});
   document.addEventListener('submit',event=>{
     if(!['receipt-form','export-form'].includes(event.target.id))return;
     event.preventDefault();
