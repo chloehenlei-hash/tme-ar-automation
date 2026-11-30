@@ -564,18 +564,38 @@
     const next=status!=='open'?reviewQueue.slice(index+1).find(key=>visible.has(key)&&!state.reviews[key]):null;
     const listOffset=$('.transaction-list')?.scrollTop??0;
     reviewQueue=reviewQueue.filter(key=>visible.has(key));
-    render();
-    if($('.transaction-list'))$('.transaction-list').scrollTop=listOffset;
+    const leaving=reducedMotion()?null:document.querySelector(`tr[data-receipt="${active.key}"]`);
+    const refreshList=()=>{
+      const before=rowPositions();
+      render();
+      if($('.transaction-list'))$('.transaction-list').scrollTop=listOffset;
+      slideRows(before);
+      if(!next){$('[data-result][aria-pressed="true"]')?.focus({preventScroll:true});notify(message);}
+    };
     if(next){
       openReceipt(next);
       const notice=$('#receipt-notice');
       if(notice){notice.classList.remove('warn');notice.textContent=message;notice.hidden=false;}
-      return;
+    }else{
+      closePanel();
+      active=null;
     }
-    closePanel();
-    active=null;
-    $('[data-result][aria-pressed="true"]')?.focus({preventScroll:true});
-    notify(message);
+    if(leaving){leaving.classList.add('leaving');setTimeout(refreshList,230);}
+    else refreshList();
+  }
+
+  function rowPositions(){
+    return new Map([...document.querySelectorAll('.transaction-list tr[data-receipt]')].map(row=>[row.dataset.receipt,row.getBoundingClientRect().top]));
+  }
+
+  function slideRows(before){
+    if(reducedMotion()||!before.size)return;
+    for(const row of document.querySelectorAll('.transaction-list tr[data-receipt]')){
+      const top=before.get(row.dataset.receipt);
+      if(top===undefined)continue;
+      const shift=top-row.getBoundingClientRect().top;
+      if(Math.abs(shift)>1)row.animate([{transform:`translateY(${shift}px)`},{transform:'none'}],{duration:280,easing:'cubic-bezier(.2,.8,.2,1)'});
+    }
   }
 
   function buildPaymentRows(items,method){

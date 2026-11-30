@@ -307,7 +307,8 @@ a,.text-button{color:var(--teal)}
 #receipt-dialog{position:fixed;inset:0 0 0 auto;left:auto;margin:0;width:min(62vw,820px);height:100dvh;max-height:100dvh;padding:0;border:0;border-left:1px solid var(--border);border-radius:0;background:#fff;box-shadow:-12px 0 40px #14202e1f;z-index:20}
 #receipt-form{height:100%;overflow:auto}
 .review-main{padding:20px clamp(18px,2.6vw,36px) 28px}
-body.reviewing .workspace{width:auto;margin:0 calc(min(62vw,820px) + 14px) 0 14px}
+body{transition:padding-right .3s cubic-bezier(.2,.8,.2,1)}
+body.reviewing{padding-right:min(62vw,820px)}
 body.reviewing .workspace-grid{grid-template-columns:minmax(0,1fr)}
 body.reviewing #batch-rail,body.reviewing .batch-sidebar,body.reviewing .next-step,body.reviewing .file-panel,body.reviewing .masthead .actions{display:none}
 body.reviewing .work-area{grid-template-columns:minmax(0,1fr)}
@@ -324,7 +325,7 @@ body.reviewing .status-count{font-size:1.35rem}
 body.reviewing .status-note{display:none}
 @media(max-width:780px){
   #receipt-dialog{width:100%;border-left:0;box-shadow:none}
-  body.reviewing .workspace{margin:0 auto;width:calc(100% - 22px)}
+  body.reviewing{padding-right:0}
   body.reviewing{overflow:hidden}
   .status-cards{gap:6px;padding-inline:10px}
   .status-card{padding:9px 10px}.status-card[aria-pressed=true]{padding:8px 9px}
@@ -362,3 +363,9 @@ body.reviewing .status-note{display:none}
 .export-form{animation:rise .22s var(--ease)}
 .transactions tbody tr.is-active{transition:background-color .2s,box-shadow .2s}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.transactions tbody tr.leaving{pointer-events:none}
+.transactions tbody tr.leaving td{animation:row-out .23s ease-in forwards}
+@keyframes row-out{to{opacity:0;transform:translateX(28px)}}
+.transactions tbody tr.leaving{background:#eef5fd}
+@media(prefers-reduced-motion:reduce){body{transition:none}}
