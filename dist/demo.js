@@ -14,7 +14,7 @@
     const invoices=[
       invoice('700001','DEMO-01',125000,'CENTRAL-PO01'),invoice('700002','DEMO-02',76000,'NORTH-PO02'),
       invoice('700003','DEMO-03',48000,'SOUTH-PO03'),invoice('700004','DEMO-04',92500),
-      invoice('700005','DEMO-04',120000),invoice('700006','DEMO-05',65000),invoice('700007','DEMO-04',85000)
+      invoice('700005','DEMO-04',120000),invoice('700006','DEMO-05',65000),invoice('700007','DEMO-04',85000),invoice('700008','DEMO-05',45000)
     ];
     const receipt=(memo,amount,ref='')=>({date:'2026-11-20',account:'Sample Bank',memo,amount,reference:ref});
     const approved=receipt('TRANSFER FROM EXAMPLE BISTRO TME-26-700004',92500);
@@ -25,6 +25,8 @@
       receipt('AEON SAMPLE GROUP PAYMENT',345000),receipt('UNIDENTIFIED TRANSFER',14000),duplicate,duplicate,
       receipt('GRABMART MARKETPLACE SETTLEMENT',41400),receipt('TOUCH & GO EWALLET SETTLEMENT',20700)
     ];
+    bank.push(receipt('EXAMPLE CATERING TME-26-700008',43800));
+    const credits=[{number:'CN-2611-0001',code:'DEMO-05',invoice:'',currency:'MYR',available:1200}];
     const collections=[{
       id:'sample-collection-advice',name:'Sample Collection Advice.pdf',company:'Example Retail Group',customer:'Sample Supplier',
       date:'2026-11-21',bankReference:'',total:249000,
@@ -35,7 +37,7 @@
       ]
     }];
     const reviews={[C.bankKey(approved)]:{status:'approved',allocations:[{key:C.invoiceKey(invoices[3]),cash:92500,deduction:0,credit:''}],reason:'Sample approval',at:'2026-11-20T04:00:00Z'}};
-    return {format:1,checked:true,source:'Demo',debtors,invoices,bank,collections,reviews,credits:[],advice:[],batches:[],uploads:{debtors:'Sample Debtor List',invoices:'Sample Outstanding Invoice List',bank:'Sample Bank Statement'}};
+    return {format:1,checked:true,source:'Demo',debtors,invoices,bank,collections,reviews,credits,advice:[],batches:[],uploads:{debtors:'Sample Debtor List',invoices:'Sample Outstanding Invoice List',credits:'Sample Credit Note Listing',bank:'Sample Bank Statement'}};
   }
 
   root.TMEDemo={create};

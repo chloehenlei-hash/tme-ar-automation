@@ -258,7 +258,7 @@
       onPage((index+1)/pages.length);
     }
     if(!rows.length||open||stated!==null&&stated!==rows.length)throw new Error(failure);
-    if(kind==='credits'&&rows.some(row=>/^[A-Z]+-\d{4}-\d{3}$/i.test(row[0])))throw new Error('AutoCount cuts the last digit off the credit note numbers in this PDF, so they cannot be used safely. Nothing was imported. Use Excel or CSV with the columns CreditNoteNo, DebtorCode and Available. Credit notes are optional, so you can continue without them.');
+    if(kind==='credits'&&rows.some(row=>/^[A-Z]+-\d{4}-\d{3}$/i.test(row[0])))throw new Error('AutoCount cuts the last digit off the credit note numbers in this PDF, so they cannot be used safely. Nothing was imported. In AutoCount, export AR Credit Note Listing with KnockOff Detail to Excel instead.');
     return C.parseTable(kind,[C.columns[kind],...rows]);
   }
 
@@ -309,6 +309,34 @@
     return {...report,id:C.hash(JSON.stringify(report))};
   }
 
+  // AutoCount's "AR Credit Note Listing with KnockOff Detail" in Excel. Only the part not knocked off yet is available.
+  function readCreditListing(matrix){
+    const rows=matrix.map(row=>Array.from(row,value=>C.clean(value)).filter(Boolean));
+    if(!rows.some(row=>row.length===1&&row[0]==='AR Credit Note Listing'))return null;
+    const amount=value=>/^-?\d+(?:\.\d+)?(?:E-?\d+)?$/i.test(value)?Math.round(Number(value)*100):NaN;
+    const serial=value=>/^\d{5}(?:\.\d+)?$/.test(value);
+    const notes=[];
+    let total=null, details=false;
+    for(const row of rows){
+      if(row.includes('Paid Amount')){details=true;continue;}
+      const at=row.findIndex((value,index)=>/^\d{3,5}-[A-Z0-9]+$/i.test(value)&&/^[A-Z]{3}$/.test(row.slice(index+1).find(next=>/^[A-Z]{3}$/.test(next))??''));
+      if(at>0){
+        const currency=row.slice(at+1).find(value=>/^[A-Z]{3}$/.test(value));
+        const [rate,original,local]=row.slice(row.indexOf(currency,at)+1).map(amount);
+        if(![rate,original,local].every(Number.isSafeInteger))throw new Error('A credit note amount in this listing could not be read. Nothing was imported.');
+        notes.push({number:row[at-1],code:row[at].toUpperCase(),currency,original,local,used:0});
+      }else if(row[0]==='Count:'){
+        total={count:Number(row[1]),amount:amount(row.at(-1))};
+      }else if(row.length===5&&serial(row[0])&&row.slice(2).every(value=>Number.isSafeInteger(amount(value)))&&notes.length){
+        notes.at(-1).used+=amount(row[4]);
+      }
+    }
+    if(!notes.length||!total||total.count!==notes.length||total.amount!==C.sum(notes.map(note=>note.local)))throw new Error('The credit notes read from this listing do not match the count and total printed in it. Nothing was imported.');
+    if(!details)throw new Error('This listing does not show which credit notes are already used. In AutoCount, choose AR Credit Note Listing with KnockOff Detail and export it to Excel.');
+    if(notes.some(note=>note.used<0||note.used>note.original))throw new Error('A credit note in this listing is knocked off for more than its amount. Nothing was imported.');
+    return notes.filter(note=>note.original>note.used).map(note=>({number:note.number,code:note.code,invoice:'',currency:note.currency,available:note.original-note.used}));
+  }
+
   async function readFile(kind, file, onPage) {
     if (!file.size || file.size > 15_000_000) throw new Error('Select a non-empty file up to 15 MB.');
     const name = file.name.toLowerCase();
@@ -316,12 +344,15 @@
     if (name.endsWith('.pdf') && kind === 'advice') return readCollectionAdvice(await file.arrayBuffer());
     if (name.endsWith('.pdf') && autoCountReports[kind]) return readAutoCountPdf(kind, await file.arrayBuffer(), onPage);
     if (name.endsWith('.gz') && ['debtors', 'invoices'].includes(kind)) return readReport(kind, file);
-    if (name.endsWith('.xlsx')) return C.parseTable(kind, await root.TMEWorkbook.readXlsx(await file.arrayBuffer()));
+    if (name.endsWith('.xlsx')) {
+      const matrix=await root.TMEWorkbook.readXlsx(await file.arrayBuffer());
+      return (kind==='credits'&&readCreditListing(matrix))||C.parseTable(kind,matrix);
+    }
     if (name.endsWith('.csv') || name.endsWith('.tsv')) return C.parseTable(kind, C.readDelimited(await file.text()));
     throw new Error('This file format is unsupported. Choose one of the accepted formats.');
   }
 
-  const api = {readFile, readAutoCountPdf, readBankPdf, readCollectionAdvice};
+  const api = {readFile, readAutoCountPdf, readCreditListing, readBankPdf, readCollectionAdvice};
   root.TMEInputs = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

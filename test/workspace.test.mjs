@@ -136,3 +136,48 @@ test('refuses credit note PDFs whose numbers are cut off',async()=>{
   assert.equal(complete[0].available,5550);
   await assert.rejects(Inputs.readFile('credits',autoCountPdf('AR Credit Note Listing',page('CN-2612-001'))),/last digit/);
 });
+
+const ledger=(debtors,invoices,bank,credits=[])=>({debtors:debtors.map(([code,name])=>({code,name})),invoices:invoices.map(([number,code,date,outstanding])=>({number,code,date,outstanding,kind:'IN',currency:'MYR'})),bank:bank.map(([memo,amount,date='2026-11-20'])=>({date,account:'B',memo,amount})),credits:credits.map(([number,code,available])=>({number,code,available,invoice:'',currency:'MYR'})),advice:[],collections:[]});
+
+test('knocks off an unused credit note that exactly covers a short payment',()=>{
+  const run=credits=>{const data=ledger([['300-A01','EXAMPLE GROCER SDN BHD']],[['TME-26-700001','300-A01','2026-11-02',50000]],[['EXAMPLE GROCER SDN BHD TME-26-700001',48800]],credits);const [row]=Core.matches(data);return {data,row};};
+  const {data,row}=run([['CN-2611-0001','300-A01',1200],['CN-2611-0002','300-A01',3000]]);
+  assert.equal(row.category,'deduction');
+  assert.deepEqual(row.allocations,[{key:'MYR|300-A01|IN|TME-26-700001',cash:48800,deduction:1200,credit:'CN-2611-0001'}]);
+  assert.equal(Core.approvalIssue(row,row.allocations,data,[]),'');
+  const pair=run([['CN-2611-0001','300-A01',700],['CN-2611-0002','300-A01',500]]);
+  assert.equal(Core.sum(pair.row.allocations.map(line=>line.deduction)),1200);
+  assert.equal(Core.approvalIssue(pair.row,pair.row.allocations,pair.data,[]),'');
+  for(const credits of [[],[['CN-1','300-A01',1300]],[['CN-1','300-B01',1200]],[['CN-1','300-A01',1200],['CN-2','300-A01',1200]]])assert.equal(run(credits).row.category,'amount-mismatch');
+});
+
+test('does not give one credit note to two payments',()=>{
+  const data=ledger([['300-A01','EXAMPLE GROCER SDN BHD']],[['TME-26-700001','300-A01','2026-11-02',50000],['TME-26-700002','300-A01','2026-11-02',60000]],[['EXAMPLE GROCER SDN BHD TME-26-700001',48800],['EXAMPLE GROCER SDN BHD TME-26-700002',58800]],[['CN-1','300-A01',1200]]);
+  assert(Core.matches(data).every(row=>row.category==='amount-mismatch'));
+});
+
+test('suggests a credit note for review when the payer names no invoice',()=>{
+  const data=ledger([['300-A01','EXAMPLE GROCER SDN BHD']],[['TME-26-700001','300-A01','2026-11-02',50000]],[['EXAMPLE GROCER SDN BHD',48800]],[['CN-1','300-A01',1200]]);
+  const [row]=Core.matches(data);
+  assert.equal(row.category,'suggested-credit');
+  assert.equal(Core.approvalIssue(row,row.allocations,data,[]),'');
+});
+
+test('recognises bank spellings, shorthand references and whole months',()=>{
+  const one=(debtors,invoices,memo,amount)=>Core.matches(ledger(debtors,invoices,[[memo,amount]]))[0];
+  assert.equal(one([['300-A01','EURODEMO TRADING SDN BHD']],[['TME-26-700001','300-A01','2026-11-02',50000]],'EURO DEMO TRADING S111',50000).category,'matched');
+  assert.equal(one([['300-A01','SYARIKAT PERNIAGGAAN DEMO']],[['TME-26-700001','300-A01','2026-11-02',50000]],'SYKT PERNIAGAAN DEMO DO-1',50000).category,'similar-payer');
+  assert.equal(one([['300-A01','EXAMPLE BAKERY SDN BHD']],[['TME-26-088514','300-A01','2026-11-02',102900],['TME-26-088823','300-A01','2026-11-09',110700],['TME-26-089238','300-A01','2026-11-10',110700]],'EXAMPLE BAKERY SDN. BHD.088514,823',213600).category,'multiple');
+  const month=one([['300-A01','EXAMPLE BAKERY SDN BHD']],[['TME-26-1','300-A01','2026-09-02',10000],['TME-26-2','300-A01','2026-09-09',20000],['TME-26-3','300-A01','2026-09-19',30000],['TME-26-4','300-A01','2026-10-19',35000]],'EXAMPLE BAKERY SDN BHD SEPT',60000);
+  assert.equal(month.category,'suggested-split');
+  assert.equal(month.allocations.length,3);
+  assert.notEqual(one([['300-A01','EXAMPLE HERO SDN BHD']],[['TME-26-700001','300-A01','2026-11-02',50000]],'EXAMPLE HERO SDN BHD DHPV078401',20000).category,'likely-or');
+});
+
+test('reads unused balances from the AutoCount credit note listing',()=>{
+  const listing=(count,total,details=true)=>[[,'AR Credit Note Listing'],['46267'],['',,'CN-2609-0001',,'300-A01',,'MYR',,'1',,'979.79999999999995',,'979.79999999999995'],[,'EXAMPLE'],['46267',,'CN-2609-0002',,'300-B02','EXAMPLE TWO','MYR','1','194.4','194.4'],...(details?[['Date','Doc No','Original Amount','Outstanding','Paid Amount'],['46266','TME-26-086190','7497.73','0','100']]:[]),['JV-2609-0001','300-B02','MYR','1','50','50'],...(details?[['46266','TME-26-086191','50','0','50']]:[]),['Count:',count,'Total :',total]];
+  assert.deepEqual(Inputs.readCreditListing(listing('3','1224.2')).map(row=>[row.number,row.code,row.available]),[['CN-2609-0001','300-A01',97980],['CN-2609-0002','300-B02',9440]]);
+  assert.throws(()=>Inputs.readCreditListing(listing('4','1224.2')),/do not match/);
+  assert.throws(()=>Inputs.readCreditListing(listing('3','1224.2',false)),/KnockOff Detail/);
+  assert.equal(Inputs.readCreditListing([['CreditNoteNo','DebtorCode','Available']]),null);
+});

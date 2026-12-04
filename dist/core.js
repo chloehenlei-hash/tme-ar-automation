@@ -236,6 +236,36 @@
     }
     const dated=(item,row)=>!item.date||item.date<=row.date;
     const bankBody=value=>clean(value).replace(/^.*?\bNO:\s*\d{6}/i,'').replace(/^IMEPS\d+\s+\d{5}/i,'').replace(/^X+\d{4}\s*/i,'').trim();
+    const compact=value=>payerText(value).replace(/\bSYKT\b/g,'SYARIKAT').replaceAll(' ','');
+    const spellings=data.debtors.map(debtor=>{
+      const full=payerText(debtor.name), suffix=legal.exec(full);
+      return {code:debtor.code,base:compact(suffix?full.slice(0,suffix.index):debtor.name.split('(')[0]),full:compact(debtor.name.split('(')[0])};
+    });
+    // The bank glues free text to the payer, drops spaces and cuts DuitNow names at 25 characters.
+    const looseCodes=body=>{
+      const text=compact(body);
+      const prefixes=spellings.filter(({base})=>base.length>=7&&text.startsWith(base));
+      const longest=Math.max(0,...prefixes.map(({base})=>base.length));
+      if(longest)return prefixes.filter(({base})=>base.length===longest).map(({code})=>code);
+      const cut=body.length>25?compact(body.slice(0,25)):'';
+      const cutOff=cut.length>=14?spellings.filter(({full})=>full.startsWith(cut)):[];
+      return new Set(cutOff.map(({base})=>base)).size===1?cutOff.map(({code})=>code):[];
+    };
+    const distance=(a,b)=>{
+      let line=Array.from({length:b.length+1},(_,index)=>index);
+      for(let i=1;i<=a.length;i++){
+        const next=[i];
+        for(let j=1;j<=b.length;j++)next[j]=Math.min(next[j-1]+1,line[j]+1,line[j-1]+(a[i-1]===b[j-1]?0:1));
+        line=next;
+      }
+      return Math.min(...line);
+    };
+    const similarCodes=body=>{
+      const text=compact(body);
+      const scored=spellings.filter(({base})=>base.length>=10).map(item=>({...item,gap:distance(item.base,text.slice(0,item.base.length+2))})).filter(({gap})=>gap<=2);
+      const best=scored.filter(({gap})=>gap===Math.min(...scored.map(item=>item.gap)));
+      return new Set(best.map(({base})=>base)).size===1?best.map(({code})=>code):[];
+    };
     const payerCodes=body=>{
       const text=payerText(body.replace(/(?<=[a-z])TME(?=[ -]*\d{2}[ -]*\d{6})/ig,' TME'));
       const found=names.filter(({name})=>text===name||text.startsWith(`${name} `));
@@ -300,19 +330,29 @@
       }
       const body=bankBody(row.memo);
       if (/\bDEP-MERCHANT PYMT\b/i.test(row.memo)) return result('non-ar','Card merchant settlement. Review separately.');
-      if (/\bTME RENT\b|(?:\b|BHD)rental nov\b|\bTME\s*TRANSFER\b/i.test(body)) return result('non-ar','Rent or account transfer. Review separately.');
-      const codes=payerCodes(body);
+      if (/\bTME RENT\b|(?:\b|BHD)rental\b|\bTME\s*TRANSFER\b/i.test(body)) return result('non-ar','Rent or account transfer. Review separately.');
+      const known=payerCodes(body);
+      const loose=known.length?known:looseCodes(body);
+      const similar=loose.length?[]:similarCodes(body);
+      const codes=loose.length?loose:similar;
       const open=invoices.filter(item=>codes.includes(item.code)&&dated(item,row));
-      const evidence={payerCodes:codes,openCount:open.length};
+      const evidence={payerCodes:codes,openCount:open.length,...(similar.length?{similarPayer:true}:{})};
       if (/\bAEON\b/.test(memo)) return result('outlet-advice','AEON payment. Upload its advice to check each outlet invoice and the combined bank total.',[],evidence);
       const standardRefs=tmeReferences(codes.length?row.memo.replace(/TIME(?=[ -]*\d{2}[ -]*\d{6})/ig,'TME'):row.memo);
       if (codes.length) {
         const year=row.date.slice(2,4);
         for(const match of body.matchAll(/(?<!\d)(?:(\d{2})-?)?(0?[78]\d{4})(?!\d)/g)) {
+          if(/PV[\s-]*$/i.test(body.slice(0,match.index)))continue;
           const ref=`TME ${match[1]??year} ${match[2].padStart(6,'0')}`;
           const ledgerItems=exactIndex.get(ref)??[];
           if(!standardRefs.includes(ref)&&(ledgerItems.some(item=>codes.includes(item.code))||!ledgerItems.length&&match[2].startsWith('0')&&(!match[1]||match[1]===year)))standardRefs.push(ref);
         }
+      }
+      // "088514,823" means 088514 and 088823. Use it only when both belong to the payer.
+      for(const match of codes.length?body.matchAll(/(\d{3})(\d{3})((?:\s*[,\/&]\s*\d{3}(?!\d))+)/g):[]){
+        const first=standardRefs.find(ref=>ref.endsWith(match[1]+match[2]));
+        const extra=first?[...match[3].matchAll(/\d{3}/g)].map(part=>first.slice(0,-3)+part[0]):[];
+        if(extra.every(ref=>(exactIndex.get(ref)??[]).some(item=>codes.includes(item.code))))standardRefs.push(...extra.filter(ref=>!standardRefs.includes(ref)));
       }
       const missingRefs=standardRefs.filter(ref=>!exactIndex.has(ref));
       const standardSet=new Set(standardRefs);
@@ -334,12 +374,19 @@
           return result('payer-unverified','Invoice found. The bank payer could not be verified in the Debtor List.',[],{...details,compared:outstanding,amountOnly:possible});
         }
         if (outstanding===row.amount) return result(direct.length===1?'matched':new Set(direct.map(item=>item.code)).size>1?'group':'multiple','Payer, invoice reference and amount agree.',direct.map(item=>allocation(item,item.outstanding)),details);
-        return result('amount-mismatch','Referenced invoices differ from the receipt. Check Credit Note, partial payment or another invoice.',[],{...details,compared:outstanding,referenceMatched:true});
+        return result('amount-mismatch','Referenced invoices differ from the receipt. Check Credit Note, partial payment or another invoice.',[],{...details,compared:outstanding,referenceMatched:true,direct});
       }
       if (!codes.length) return result('unmatched','Payer and invoice could not be verified.',[],{amountOnly:(byAmount.get(row.amount)??[]).filter(item=>item.kind==='IN'&&item.date&&dated(item,row))});
       if (!open.length) return result('invoice-missing',invoices.some(item=>codes.includes(item.code))?'Debtor found. Its open documents are dated after the receipt.':'Debtor found. No unpaid document is listed.',[],evidence);
       return result('advice','Payer found. Invoice allocation is pending.',[],{...evidence,open});
     });
+
+    for(const row of results)if(row.similarPayer){
+      const name=data.debtors.find(debtor=>debtor.code===row.payerCodes[0]).name;
+      const note=` Bank name is close to ${name}. Check that it is the same customer.`;
+      if(row.allocations.length){row.category='similar-payer';row.reason='Invoice reference and amount agree.'+note;}
+      else if(row.category!=='advice')row.reason+=note;
+    }
 
     const reserved=new Set(results.flatMap(row=>row.allocations.map(line=>line.key)));
     const unallocated=item=>!reserved.has(invoiceKey(item));
@@ -364,8 +411,9 @@
       for(const [row,sets] of proposals)if(sets.length===1&&sets[0].every(item=>claims.get(invoiceKey(item))===1)){
         const items=sets[0];
         for(const item of items)reserved.add(invoiceKey(item));
-        row.category=unknown?'possible-cash-bill':items.length===1?'matched':'multiple';
-        row.reason=unknown?'Bank payer not found in the Debtor List. Amount and invoice date agree. Possible cash bill.':'Verified payer and invoice total agree. No invoice reference needed.';
+        row.category=unknown?'possible-cash-bill':row.similarPayer?'similar-payer':items.length===1?'matched':'multiple';
+        const payer=row.similarPayer?data.debtors.find(debtor=>debtor.code===row.payerCodes[0]).name:'';
+        row.reason=unknown?'Only the amount agrees. The bank payer is not in the Debtor List, so this invoice may belong to someone else. Possible cash bill.':payer?`Amount agrees and the bank name is close to ${payer}. Check that it is the same customer.`:'Verified payer and invoice total agree. No invoice reference needed.';
         row.allocations=items.map(item=>allocation(item,item.outstanding));
         row.candidates=items;
         row.compared=row.bank.amount;
@@ -395,40 +443,155 @@
         row.reason='Payer has related accounts. Payment Advice is needed to allocate this receipt.';
       }
     }
-    for(const row of results.filter(row=>row.category==='outlet-advice'&&row.payerCodes?.length)){
+    const usedCredits=new Set();
+    const creditKey=credit=>[credit.currency,credit.code,upper(credit.number)].join('|');
+    const claim=(row,items)=>{for(const item of items)reserved.add(invoiceKey(item));row.candidates=items;row.compared=row.bank.amount;};
+    const unused=codes=>data.credits.filter(credit=>credit.available>0&&isMYR(credit)&&codes.includes(credit.code)&&!usedCredits.has(creditKey(credit)));
+    const creditText=credits=>credits.map(credit=>`${credit.number} (${rm(credit.available)})`).join(' + ');
+
+    // Invoices already named by the payer, paid short by exactly one set of unused credit notes.
+    const short=results.filter(row=>row.category==='amount-mismatch'&&row.direct&&row.compared>row.bank.amount&&row.direct.every(unallocated)).map(row=>{
+      const sets=creditSets(unused([...new Set(row.direct.map(item=>item.code))]),row.direct,row.compared-row.bank.amount);
+      return {row,sets};
+    });
+    const wanted=new Map();
+    for(const {sets} of short)for(const key of new Set(sets.flat().map(creditKey)))wanted.set(key,(wanted.get(key)??0)+1);
+    const invoiceClaims=new Map();
+    for(const {row} of short)for(const item of row.direct)invoiceClaims.set(invoiceKey(item),(invoiceClaims.get(invoiceKey(item))??0)+1);
+    for(const {row,sets} of short){
+      if(sets.length===1&&sets[0].every(credit=>wanted.get(creditKey(credit))===1)&&row.direct.every(item=>invoiceClaims.get(invoiceKey(item))===1)){
+        const gap=row.compared-row.bank.amount;
+        row.category='deduction';
+        row.reason=`Paid ${rm(gap)} less than the invoice. Unused credit note ${creditText(sets[0])} covers it exactly.`;
+        row.allocations=knockOff(row.direct,sets[0]);
+        for(const credit of sets[0])usedCredits.add(creditKey(credit));
+        claim(row,row.direct);
+      }else if(sets.length)row.reason=`Paid ${rm(row.compared-row.bank.amount)} less than the invoice. More than one credit note could cover it. Choose the right one.`;
+    }
+
+    const periodLabel=month=>new Date(month+'-01T00:00:00Z').toLocaleDateString('en-GB',{month:'short',year:'numeric',timeZone:'UTC'});
+    function periods(pool,bank){
+      const sets=[], byMonth=new Map();
+      for(const item of pool)if(item.date){const month=item.date.slice(0,7);byMonth.set(month,[...(byMonth.get(month)??[]),item]);}
+      for(const [month,items] of byMonth)sets.push({items,label:`All ${periodLabel(month)} invoices`});
+      for(const [,day,month,year] of bank.memo.matchAll(/(?<!\d)(\d{2})[-\/.](\d{2})[-\/.](20\d{2})(?!\d)/g)){
+        const start=`${year}-${month}-${day}`;
+        if(!Number.isFinite(Date.parse(start)))continue;
+        for(let days=0;days<5;days++){
+          const end=new Date(Date.parse(start)+days*86400000).toISOString().slice(0,10);
+          const items=pool.filter(item=>item.date>=start&&item.date<=end);
+          if(items.length&&items.some(item=>item.date===end))sets.push({items,label:`All invoices dated ${start.split('-').reverse().join('/')}${days?` to ${end.split('-').reverse().join('/')}`:''}`});
+        }
+      }
+      return sets.map(set=>({...set,total:sum(set.items.map(item=>item.outstanding))}));
+    }
+    const signature=items=>items.map(invoiceKey).sort().join(',');
+    const distinct=options=>options.filter((option,index)=>options.findIndex(other=>signature(other.items)===signature(option.items))===index);
+    const later=results.filter(row=>row.payerCodes?.length&&!row.similarPayer&&(row.category==='outlet-advice'||row.category==='amount-mismatch'&&!row.direct));
+    const planned=later.map(row=>{
       const pool=invoices.filter(item=>row.payerCodes.includes(item.code)&&dated(item,row.bank)&&unallocated(item));
-      const natural=[];
-      const byMonth=new Map();
-      for(const item of pool){const month=(item.date||'').slice(0,7);if(!month)continue;if(!byMonth.has(month))byMonth.set(month,[]);byMonth.get(month).push(item);}
-      for(const [month,items] of byMonth)if(sum(items.map(item=>item.outstanding))===row.bank.amount)natural.push({items,label:`All ${new Date(month+'-01T00:00:00Z').toLocaleDateString('en-GB',{month:'short',year:'numeric',timeZone:'UTC'})} invoices`});
-      const oldest=[...pool].sort((a,b)=>(a.date||'').localeCompare(b.date||'')||a.number.localeCompare(b.number));
+      // Outlets of one group are often spelled differently. Include them only for whole periods, where an exact total is strong evidence.
+      const stems=new Set(spellings.filter(({code})=>row.payerCodes.includes(code)).map(({full})=>full.slice(0,7)).filter(stem=>stem.length===7));
+      const family=new Set([...row.payerCodes,...(row.category==='outlet-advice'?spellings.filter(({full})=>stems.has(full.slice(0,7))).map(({code})=>code):[])]);
+      const wide=invoices.filter(item=>family.has(item.code)&&dated(item,row.bank)&&unallocated(item));
+      const whole=periods(pool,row.bank);
+      if(family.size>row.payerCodes.length)whole.push(...periods(wide,row.bank));
+      const day=/(?<!\d)(\d{2})[-\/.](\d{2})[-\/.](20\d{2})(?!\d)/.exec(row.bank.memo);
+      const named=day?wide.filter(item=>item.date===`${day[3]}-${day[2]}-${day[1]}`):[];
+      return {row,pool,whole,named,day,exact:distinct(whole.filter(set=>set.total===row.bank.amount))};
+    });
+    // Whole periods first, so a looser guess cannot take their invoices.
+    for(const plan of planned.filter(plan=>plan.exact.length===1)){
+      const [{items,label}]=plan.exact;
+      if(!items.every(unallocated))continue;
+      plan.done=true;
+      plan.row.category='suggested-split';
+      plan.row.reason=`${label} of this payer add up to the receipt. Confirm it matches the payer’s records.`;
+      plan.row.allocations=items.map(item=>allocation(item,item.outstanding));
+      claim(plan.row,items);
+    }
+    for(const {row,pool,whole,named,day,exact,done} of planned){
+      if(done)continue;
+      const free=pool.filter(unallocated);
+      const credits=unused(row.payerCodes);
+      const cnOptions=[];
+      if(credits.length){
+        const sources=distinct([...whole.filter(set=>set.items.every(unallocated)),...(free.length<=40?free.map(item=>({items:[item],label:'',total:item.outstanding})):[])]);
+        for(const set of sources)if(set.total>row.bank.amount)for(const picked of creditSets(credits,set.items,set.total-row.bank.amount))cnOptions.push({...set,credits:picked});
+      }
+      if(cnOptions.length===1){
+        const [{items,label,credits:picked,total}]=cnOptions;
+        row.category='suggested-credit';
+        row.reason=`${label||items[0].number} less unused credit note ${creditText(picked)} equals the receipt (${rm(total)} − ${rm(total-row.bank.amount)}). The bank reference does not name them, so check before confirming.`;
+        row.allocations=knockOff(items,picked);
+        for(const credit of picked)usedCredits.add(creditKey(credit));
+        claim(row,items);
+        continue;
+      }
+      if(row.category!=='outlet-advice')continue;
+      const oldest=[...free].sort((a,b)=>(a.date||'').localeCompare(b.date||'')||a.number.localeCompare(b.number));
+      const natural=exact.filter(set=>set.items.every(unallocated));
       let running=0;
       for(let index=0;index<oldest.length&&running<row.bank.amount;index++){running+=oldest[index].outstanding;if(running===row.bank.amount)natural.push({items:oldest.slice(0,index+1),label:'Oldest invoices first'});}
-      const signature=items=>items.map(invoiceKey).sort().join(',');
-      const seen=new Set();
-      const labelled=[...natural,...splitOptions(pool,row.bank.amount).map(items=>({items,label:''}))].filter(option=>{const key=signature(option.items);if(seen.has(key))return false;seen.add(key);return true;}).slice(0,4);
-      const options=labelled.map(option=>option.items);
-      if(!options.length)continue;
-      row.splitLabels=labelled.map(option=>option.label);
-      const outlets=set=>new Set(set.map(item=>item.code)).size;
-      if(options.length===1){
-        const items=options[0];
-        for(const item of items)reserved.add(invoiceKey(item));
-        row.category='suggested-split';
-        row.reason=`Only one combination of open invoices adds up to the receipt: ${items.length} invoice${items.length===1?'':'s'} across ${outlets(items)} account${outlets(items)===1?'':'s'}. Confirm it matches the payer’s records.`;
-        row.allocations=items.map(item=>allocation(item,item.outstanding));
-        row.candidates=items;
-        row.compared=row.bank.amount;
-      }else{
+      for(const items of splitOptions(named.filter(unallocated),row.bank.amount))natural.push({items,label:`Invoices dated ${day[1]}/${day[2]}/${day[3]}`});
+      const labelled=distinct([...natural,...splitOptions(free,row.bank.amount).map(items=>({items,label:''}))]).slice(0,4);
+      if(labelled.length){
         row.category='split-options';
-        row.splitOptions=options;
-        row.candidates=[...new Set(options.flat())];
+        row.splitOptions=labelled.map(option=>option.items);
+        row.splitLabels=labelled.map(option=>option.label);
+        row.candidates=[...new Set(row.splitOptions.flat())];
         row.compared=row.bank.amount;
-        row.reason=`${options.length>=4?'Several':options.length} combinations of open invoices add up to the receipt. Choose the one that matches the payer’s records.`;
+        row.reason=`${labelled.length>=4?'Several combinations':labelled.length===1?'One combination':`${labelled.length} combinations`} of open invoices ${labelled.length===1?'adds':'add'} up to the receipt. Equal amounts alone are not proof, so check the payer’s records before choosing.`;
+        continue;
       }
+      const near=whole.filter(set=>Math.abs(set.total-row.bank.amount)*100<=row.bank.amount).sort((a,b)=>Math.abs(a.total-row.bank.amount)-Math.abs(b.total-row.bank.amount))[0];
+      if(near){const gap=near.total-row.bank.amount;row.reason+=` ${near.label} total ${rm(near.total)}, ${rm(Math.abs(gap))} ${gap>0?'more':'less'} than the receipt.`;}
     }
-    for (const row of results){delete row.open;delete row.amountOnly;}
+    for (const row of results){delete row.open;delete row.amountOnly;delete row.direct;}
     return results;
+  }
+
+  // Every set of up to three unused credit notes that covers the gap and fits its own account's invoices.
+  function creditSets(credits,items,gap){
+    const room=new Map();
+    for(const item of items)room.set(item.code,(room.get(item.code)??0)+item.outstanding);
+    const usable=credits.filter(credit=>credit.available<=gap&&room.has(credit.code)&&(!credit.invoice||items.some(item=>item.code===credit.code&&upper(item.number)===upper(credit.invoice))));
+    const found=[];
+    const walk=(start,left,picked)=>{
+      if(found.length>1)return;
+      if(!left){
+        const taken=new Map();
+        for(const credit of picked)taken.set(credit.code,(taken.get(credit.code)??0)+credit.available);
+        if([...taken].every(([code,amount])=>amount<=room.get(code)))found.push([...picked]);
+        return;
+      }
+      if(picked.length===3)return;
+      for(let index=start;index<usable.length;index++)if(usable[index].available<=left)walk(index+1,left-usable[index].available,[...picked,usable[index]]);
+    };
+    if(gap>0)walk(0,gap,[]);
+    return found;
+  }
+
+  function knockOff(items,credits){
+    const lines=[], left=new Map(items.map(item=>[item,item.outstanding]));
+    for(const credit of credits){
+      let amount=credit.available;
+      for(const item of items){
+        if(!amount)break;
+        if(item.code!==credit.code||credit.invoice&&upper(item.number)!==upper(credit.invoice))continue;
+        const used=Math.min(amount,left.get(item));
+        if(!used)continue;
+        lines.push({key:invoiceKey(item),cash:0,deduction:used,credit:credit.number});
+        left.set(item,left.get(item)-used);amount-=used;
+      }
+      if(amount)return [];
+    }
+    for(const item of items){
+      const cash=left.get(item), line=lines.find(line=>line.key===invoiceKey(item));
+      if(line)line.cash=cash;
+      else lines.push({key:invoiceKey(item),cash,deduction:0,credit:''});
+    }
+    return lines;
   }
 
   function splitOptions(pool,target){

@@ -54,3 +54,10 @@
 - Debtor List and Outstanding Invoice List accept the PDF exports of AutoCount's Debtor Listing and Outstanding AR Invoice. Invoice rows must add up to the total printed for each currency. Page numbering must be complete. The Debtor Listing prints no total to check.
 - AutoCount's AR Credit Note Listing PDF cuts the last digit off numbers such as CN-YYMM-NNNN, so that file is refused with an explanation. The listing also shows original amounts, not what is still available.
 - AutoCount PDFs declare a smaller compression window than they use. `pdfPageText` reads those streams as raw deflate.
+
+## Credit note knock-off and matching audit
+
+- Credit Note accepts AutoCount's "AR Credit Note Listing with KnockOff Detail" in Excel. Only the part not yet knocked off is available. Count and total must match the report.
+- A short payment that names its invoices takes an unused credit note of the same account when exactly one set of up to three covers the gap. Without a named invoice it is only a suggestion in Needs Review. Receipts with a deduction stay on hold for OR export.
+- Audited matches against a later outstanding list. Amount-only matches for an unknown payer were often wrong, so they moved to Needs Review. A lone combination of invoices that adds up is no longer preselected. Whole months or the dates named in the bank memo are.
+- Payer names now tolerate missing spaces, names cut by the bank and small spelling differences. Near spellings show "Check name" and are left out of bulk confirmation, as are all suggestions.

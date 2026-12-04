@@ -435,3 +435,5 @@ body.reviewing .status-note{display:none}
 .split-option[aria-pressed=true]{border-color:var(--teal);background:#e8f1fb;box-shadow:inset 3px 0 0 var(--teal)}
 .split-title{font-weight:700;font-size:.88rem}
 .split-option small{color:var(--muted);font-size:.78rem}
+
+.invoice-option .credit-amount{font-weight:600;color:var(--teal);text-align:right}
