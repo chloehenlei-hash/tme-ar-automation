@@ -539,7 +539,7 @@
     const saved=drafts.get(key)??state.deferred?.[key];
     const draft=!recorded&&!currentBatch&&Array.isArray(saved?.lines)&&!(saved.choice==='partial'&&!partialOffer)?saved:null;
     receiptChoice=draft?.choice??(partialOffer?'partial':'allocation');
-    editorOpen=draft?.open??false;
+    editorOpen=Boolean(draft?.open)&&receiptChoice!=='partial';
     draftNote=draft?.note??recorded?.reason??'';
     const allocations=recorded?.allocations??active.allocations;
     working=draft?.lines??(partialOffer?[partialOffer.allocation]:allocations).map(a=>({
@@ -574,58 +574,91 @@
     const debtors=new Map(state.debtors.map(item=>[item.code,item.name]));
     const editable=!currentBatch&&!review;
     const hasNext=reviewQueue.slice(reviewQueue.indexOf(active.key)+1).some(key=>!state.reviews[key]);
-    const status=review?chip(review.status):chip(active.category);
     const reason=review?.reason||explain(active);
     const position=reviewQueue.indexOf(active.key);
     const queueRows=visibleReceipts().map(item=>item.key);
     const firstRow=queueRows.indexOf(active.key)+1,lastRow=queueRows.lastIndexOf(active.key)+1;
     const positionLabel=firstRow===lastRow?firstRow:`${firstRow}–${lastRow}`;
-    const heading=`<div class="review-topline"><div class="receipt-heading"><h2 id="receipt-title" tabindex="-1">${escape(payerLabel(active,debtors))}</h2><p>${money(active.bank.amount)} received · ${escape(receiptDate(active.bank.date))}</p></div><div class="drawer-nav"><button type="button" class="icon-button" data-receipt-step="-1" aria-label="Previous receipt" ${position<=0?'disabled':''}>‹</button><span class="review-position">${positionLabel} of ${queueRows.length}</span><button type="button" class="icon-button" data-receipt-step="1" aria-label="Next receipt" ${position>=reviewQueue.length-1?'disabled':''}>›</button><button type="button" class="icon-button" data-close aria-label="Close">×</button></div></div>`;
-    const bankDetails=`<details class="bank-memo"><summary>Bank details</summary><p><strong>${escape(active.bank.account)}</strong> · ${escape(active.bank.memo)}</p></details>`;
+    const [headline,tone]=receiptHeadline(review);
+    const nav=`<div class="drawer-nav"><button type="button" class="icon-button" data-receipt-step="-1" aria-label="Previous receipt" ${position<=0?'disabled':''}>‹</button><span class="review-position">${positionLabel} of ${queueRows.length}</span><button type="button" class="icon-button" data-receipt-step="1" aria-label="Next receipt" ${position>=reviewQueue.length-1?'disabled':''}>›</button><button type="button" class="icon-button" data-close aria-label="Close">×</button></div>`;
+    const heading=`<div class="review-topline"><h2 id="receipt-title" class="verdict ${tone}" tabindex="-1">${escape(headline)}</h2>${nav}</div>`;
     const notice='<div id="receipt-notice" class="callout warn" role="status" hidden></div>';
-    let body;
-    if(isIgnored(active)){
-      const manual=active.category!=='ignored';
-      body=`<h3 class="decision-heading">Payment ignored</h3><p class="receipt-reason">${escape(explain(active))}</p>${manual?'<button type="button" class="button secondary" data-reopen>Reopen</button>':''}`;
-    }else if(!editable||active.category==='duplicate'){
-      const exportIssue=review?.status==='approved'&&!currentBatch?blockers(active,review):'';
-      body=`<h3 class="decision-heading">${review?.status==='approved'?'Payment confirmed':'Review payment'}</h3>
-      <div class="receipt-evidence">${status}${review?.reason||active.category==='duplicate'?`<p class="receipt-reason">${escape(reason)}</p>`:''}${currentBatch?`<small>${escape(currentBatch)}</small>`:''}${exportIssue?`<small>OR export · ${escape(exportIssue)}</small>`:''}</div>
-      ${renderInvoiceChoices([],debtors)}
-      ${editable?'<div class="actions"><button type="button" class="button secondary" data-review-later>Review later</button><button type="button" class="text-button" data-ignore>Ignore payment</button></div>':!currentBatch?'<button type="button" class="button secondary" data-reopen>Reopen</button>':''}`;
-    }else{
-      const candidates=active.allocations.length?[]:active.candidates??[];
-      const partial=receiptChoice==='partial'&&partialOffer;
-      body=`<h3 class="decision-heading">How should we apply this payment?</h3>${partialOffer?renderPartialChoice(partial):''}
-        ${partial?`<button type="button" class="decision-row" data-find-invoice aria-expanded="false"><span class="decision-marker" aria-hidden="true"></span>Find another invoice</button>`:`
-        <section class="decision-selected" aria-label="Match invoices">
-          <div class="decision-title"><span class="decision-marker" aria-hidden="true"></span><div><h4>${working.some(line=>line.input)||candidates.length?'Match invoices':'Find an invoice'}</h4>
-          ${!success(active)||['deduction','similar-payer'].includes(active.category)?`<p class="receipt-reason">${escape(reason)}</p>`:''}</div></div>
-          <div class="decision-content">
-            ${!editorOpen&&active.splitOptions?.length?renderSplitOptions(active,debtors):''}${!editorOpen?renderInvoiceChoices(candidates,debtors):renderAllocationEditor()}
-            <div class="decision-values"><div><small>Applied to invoices</small><strong id="draft-total">—</strong></div><p id="balance-message" aria-live="polite"><small id="balance-label">Left to match</small><strong id="draft-remaining">—</strong></p></div>
-            <div class="actions"><button class="button primary" id="confirm-match">${hasNext?'Confirm & next':'Confirm match'}</button>
-            <button type="button" class="text-button" data-edit aria-expanded="${editorOpen}">${editorOpen?'Done editing':working.some(line=>line.input)?'Edit amounts':'Find invoice'}</button></div>
-          </div></section>`}
-        <button type="button" class="decision-row" data-review-later><span class="decision-marker" aria-hidden="true"></span>Review later</button>
-        <button type="button" class="text-button ignore-action" data-ignore>Ignore payment</button>`;
+    const why=`<details class="bank-memo"><summary>Details</summary><p>${escape(reason)}</p><p>${escape(active.bank.account)} · ${escape(active.bank.memo)}</p></details>`;
+    const deciding=editable&&active.category!=='duplicate'&&!isIgnored(active);
+    const partial=deciding&&receiptChoice==='partial'&&partialOffer;
+    const candidates=deciding&&!partial&&!active.allocations.length?active.candidates??[]:[];
+    const exportIssue=review?.status==='approved'&&!currentBatch?blockers(active,review):'';
+    let actions='';
+    if(deciding){
+      const confirm=partial?'Confirm partial payment':hasNext?'Confirm & next':'Confirm';
+      const ready=partial||candidates.length||working.some(line=>line.input)||editorOpen;
+      actions=`${ready?`<button class="button primary" id="confirm-match">${confirm}</button>`:''}
+        ${partial?'<button type="button" class="button secondary" data-find-invoice>Find another invoice</button>':`<button type="button" class="button ${ready?'secondary':'primary'}" data-edit aria-expanded="${editorOpen}">${editorOpen?'Done editing':working.some(line=>line.input)?'Edit':'Find invoice'}</button>`}
+        ${partialOffer&&!partial?'<button type="button" class="button secondary" data-partial-choice>Partial payment</button>':''}`;
     }
+    if(editable&&!isIgnored(active))actions+='<button type="button" class="button secondary" data-review-later>Later</button><button type="button" class="button secondary" data-ignore>Ignore</button>';
+    else if(!currentBatch&&active.category!=='ignored')actions='<button type="button" class="button secondary" data-reopen>Reopen</button>';
+    const body=`<div class="compare">${renderBankSide()}${renderInvoiceSide(candidates,debtors,deciding)}</div>
+      ${deciding?'<p id="balance-message" class="compare-result" aria-live="polite" hidden></p>':''}
+      ${currentBatch?`<p class="muted">Exported in ${escape(currentBatch)}</p>`:exportIssue?`<p class="muted">Not in OR export: ${escape(exportIssue)}</p>`:''}
+      <div class="actions compare-actions">${actions}</div>`;
     const motion=reducedMotion()?'':panelMotion;panelMotion='';
-    $('#receipt-form').innerHTML=`<div class="review-main ${motion}">${heading}${notice}${body}${bankDetails}</div>`;
+    $('#receipt-form').innerHTML=`<div class="review-main ${motion}">${heading}${notice}${body}${why}</div>`;
     updateDraftBalance();
   }
 
-  function renderPartialChoice(selected){
-    if(!selected)return '<button type="button" class="decision-row" data-partial-choice aria-expanded="false"><span class="decision-marker" aria-hidden="true"></span>Record as partial payment</button>';
-    return `<section class="decision-selected" aria-label="Partial payment">
-      <div class="decision-title"><span class="decision-marker" aria-hidden="true"></span><div><h4>Record as partial payment</h4><p>${escape(partialOffer.invoice.number)} · ${money(partialOffer.balance)} outstanding</p></div></div>
-      <div class="decision-content"><div class="decision-values">
-        <div>${editorOpen?`<label class="field">Apply now (RM)<input data-partial-cash inputmode="decimal" value="${escape(working[0]?.cash)}"></label>`:'<small>Apply now</small><strong id="draft-total">—</strong>'}</div>
-        <p><small>Left on invoice</small><strong id="partial-balance" aria-live="polite">—</strong></p>
-      </div>
-      <p id="partial-warning" class="receipt-reason" role="status" hidden></p>
-      <div class="actions"><button class="button primary" id="confirm-match">Confirm partial payment</button><button type="button" class="text-button" data-edit aria-expanded="${editorOpen}">${editorOpen?'Done editing':'Edit amount'}</button></div>
-      </div></section>`;
+  function receiptHeadline(review){
+    if(review?.status==='approved')return ['Confirmed','good'];
+    if(isIgnored(active))return ['Ignored',''];
+    if(partialOffer)return ['Invoice found, paid less','warn'];
+    const several=active.allocations.length>1;
+    return {
+      matched:['Invoice found','good'],multiple:['Invoices found','good'],group:['Invoices found','good'],
+      deduction:['Invoice found, with credit note','good'],'suggested-credit':['Check: invoice with credit note','warn'],
+      'similar-payer':['Invoice found. Same customer?','warn'],'suggested-split':[several?'Check these invoices':'Check this invoice','warn'],
+      'split-options':['Which invoices were paid?','warn'],advice:['Which invoice was paid?','warn'],ambiguous:['Which invoice was paid?','warn'],
+      'possible-cash-bill':['Same amount, different name','warn'],'payer-unverified':['Invoice found. Same customer?','warn'],
+      'amount-mismatch':[active.referenceMatched?'Invoice found, amount is different':'No invoice with this amount','warn'],
+      'likely-or':['Invoice not in the list','bad'],'invoice-missing':['No open invoice','bad'],unmatched:['Customer not found','bad'],
+      'invoice-date':['Invoice is dated after the payment','warn'],'outlet-advice':['Need details from the customer','warn'],
+      'non-ar':['Not a customer payment',''],duplicate:['This payment appears twice','bad']
+    }[active.category]??[statuses[active.category]?.[0]??'Check this payment','warn'];
+  }
+
+  const compareRow=(label,value,kind='')=>value?`<div class="compare-row ${kind}"><dt>${label}</dt><dd>${value}</dd></div>`:'';
+  const bankSays=memo=>memo.replace(/^.*?\bNO:\s*\d{6}/i,'').replace(/^IMEPS\d+\s+\d{5}/i,'').replace(/^X+\d{4}\s*/i,'').trim()||memo;
+
+  function renderBankSide(){
+    return `<section class="compare-side" aria-labelledby="bank-side"><h3 id="bank-side">Bank statement</h3><dl>
+      ${compareRow('Bank says',escape(bankSays(active.bank.memo)),'name')}${compareRow('Date',escape(receiptDate(active.bank.date)))}${compareRow('Paid',money(active.bank.amount),'total')}</dl></section>`;
+  }
+
+  function renderInvoiceSide(candidates,debtors,deciding){
+    const wrap=content=>`<section class="compare-side" aria-labelledby="invoice-side"><h3 id="invoice-side">Invoice</h3>${content}</section>`;
+    if(deciding&&editorOpen)return wrap(renderAllocationEditor());
+    const ledger=new Map(state.invoices.map(item=>[invoiceLabel(item),item]));
+    const lines=working.filter(line=>line.input);
+    const chosen=[...new Set(lines.map(line=>line.input))].map(input=>({input,item:ledger.get(input)}));
+    const notes=lines.filter(line=>line.credit).map(line=>compareRow('Credit note',`${escape(line.credit)} <strong>− RM ${escape(line.deduction)}</strong>`)).join('');
+    const name=code=>escape(debtors.get(code)??code);
+    if(candidates.length){
+      const same=new Set(candidates.map(item=>item.code)).size===1;
+      return wrap(`${active.splitOptions?.length?renderSplitOptions(active,debtors):''}${same?`<p class="compare-customer">${name(candidates[0].code)}</p>`:''}<div class="invoice-list">${candidates.map((item,index)=>`<label class="invoice-option"><input type="checkbox" data-candidate="${index}" aria-label="Select ${escape(item.number)}" ${working.some(line=>line.input===invoiceLabel(item))?'checked':''}><span><strong>${escape(item.number)}</strong><small>${same?'':`${name(item.code)} · `}${escape(receiptDate(item.date))}</small></span><strong class="money">${money(item.outstanding)}</strong></label>`).join('')}${chosen.filter(({input})=>!candidates.some(item=>invoiceLabel(item)===input)).map(({input,item})=>`<div class="invoice-option"><span><strong>${escape(item?.number??input)}</strong></span><strong class="money">${item?money(item.outstanding):''}</strong></div>`).join('')}</div>`);
+    }
+    if(!chosen.length){
+      const missing=['likely-or','unmatched'].includes(active.category)?[...new Set(active.reason.match(/TME-\d{2}-\d{6}/g)??[])].join(', '):'';
+      const codes=active.payerCodes??[];
+      const hint=isIgnored(active)||active.category==='non-ar'?'':missing?`${missing} is not in your outstanding list. It may already have an OR.`:active.hint||(active.category==='duplicate'?'Check the bank statement first.':active.category==='outlet-advice'?'Upload their payment advice in Outlet details.':active.category==='unmatched'?'Name is not in your Debtor List.':active.reason.includes('dated after')?'Open invoices are dated after this payment.':'');
+      return wrap(`<div class="compare-none"><strong>${isIgnored(active)||active.category==='non-ar'?'None needed':active.category==='duplicate'?'Not checked':active.category==='outlet-advice'?'Not sure which':'None found'}</strong>${hint?`<span>${escape(hint)}</span>`:''}</div>${codes.length?`<dl>${compareRow('Customer',name(codes[0])+(codes.length>1?` <small>+${codes.length-1} outlets</small>`:''),'name')}</dl>`:''}`);
+    }
+    const credit=C.sum(lines.map(line=>line.deduction?C.cents(line.deduction):0));
+    const due=C.sum(chosen.map(({item})=>item?.outstanding??0))-credit;
+    if(chosen.length===1&&chosen[0].item){
+      const [{item}]=chosen;
+      return wrap(`<dl>${compareRow('Customer',name(item.code),'name')}${compareRow('Date',item.date?escape(receiptDate(item.date)):'')}${compareRow('Invoice no.',escape(item.number))}${notes?compareRow('Invoice',money(item.outstanding))+notes:''}${compareRow(notes?'To pay':'Amount',money(due),'total')}</dl>`);
+    }
+    const same=new Set(chosen.map(({item})=>item?.code)).size===1;
+    return wrap(`${active.hint?`<p class="compare-hint">${escape(active.hint)}</p>`:''}${same&&chosen[0].item?`<p class="compare-customer">${name(chosen[0].item.code)}</p>`:''}<div class="invoice-list">${chosen.map(({input,item})=>`<div class="invoice-option"><span><strong>${escape(item?.number??input)}</strong>${item?`<small>${same?'':`${name(item.code)} · `}${item.date?escape(receiptDate(item.date)):''}</small>`:''}</span><strong class="money">${item?money(item.outstanding):''}</strong></div>`).join('')}</div><dl>${notes}${compareRow('Total',money(due),'total')}</dl>`);
   }
 
   function renderSplitOptions(receipt,debtors){
@@ -639,45 +672,33 @@
     }).join('')}</div>`;
   }
 
-  function renderInvoiceChoices(candidates,debtors){
-    const lines=candidates.map((item,index)=>`<label class="invoice-option"><input type="checkbox" data-candidate="${index}" aria-label="Select ${escape(item.number)}" ${working.some(line=>line.input===invoiceLabel(item))?'checked':''}><span><strong>${escape(item.number)}</strong><small>${escape(debtors.get(item.code)??item.code)}</small></span><strong class="money">${money(item.outstanding)}</strong></label>`).join('')+working.filter(line=>line.input&&!candidates.some(item=>invoiceLabel(item)===line.input)).map(line=>{
-      const [code,,number]=line.input.split(' · ');
-      return `<div class="invoice-option"><span><strong>${escape(number??line.input)}</strong><small>${escape(debtors.get(code)??code)}</small>${line.credit?`<small>Credit note ${escape(line.credit)}</small>`:''}</span><strong class="money">RM ${escape(line.cash)}${line.credit?`<small class="credit-amount">− CN RM ${escape(line.deduction)}</small>`:''}</strong></div>`;
-    }).join('');
-    return lines?`<div class="invoice-list">${lines}</div>`:'';
-  }
-
   function renderAllocationEditor(){
     const options=choicesForReceipt();
     return `<datalist id="invoice-options">${[...options.keys()].map(label=>`<option value="${escape(label)}"></option>`).join('')}</datalist><div class="allocations">${working.map((line,index)=>`<div class="allocation"><label class="field">Invoice<input list="invoice-options" name="input" value="${escape(line.input)}" placeholder="Find by number or debtor"></label><label class="field">Cash (RM)<input name="cash" inputmode="decimal" value="${escape(line.cash)}"></label><label class="field">CN No.<input name="credit" value="${escape(line.credit)}"></label><label class="field">CN amount<input name="deduction" inputmode="decimal" value="${escape(line.deduction)}"></label><button class="button secondary small" type="button" data-remove="${index}">Remove</button></div>`).join('')}</div><button class="button secondary small editor-toggle" type="button" data-add>Add invoice</button><label class="field">Review note<input id="review-note" maxlength="240" value="${escape(draftNote)}"></label>`;
   }
 
   function readWorking(){
-    if(!editorOpen)return working;
-    if(receiptChoice==='partial')return [{...working[0],cash:$('[data-partial-cash]').value.trim()}];
+    if(!editorOpen||receiptChoice==='partial')return working;
     return [...document.querySelectorAll('.allocation')].map(el=>Object.fromEntries(['input','cash','credit','deduction'].map(name=>[name,el.querySelector(`[name="${name}"]`).value.trim()])));
   }
 
   function updateDraftBalance(){
-    const button=$('#confirm-match'), total=$('#draft-total');
-    if(!button)return;
+    const result=$('#balance-message'), button=$('#confirm-match');
+    if(!result)return;
     const lines=readWorking().filter(line=>line.input||line.credit||line.deduction);
-    let allocated=0, valid=true;
-    try{allocated=C.sum(lines.map(line=>line.cash?C.cents(line.cash):0));}catch{valid=false;}
-    const remaining=active.bank.amount-allocated;
-    if(total)total.textContent=valid?money(allocated):'—';
-    button.disabled=!valid||!lines.length||remaining!==0||lines.some(line=>!line.input);
-    if(receiptChoice==='partial'){
-      const balance=partialOffer.balance-allocated;
-      $('#partial-balance').textContent=valid&&allocated>=0&&balance>=0?money(balance):'—';
-      const warning=$('#partial-warning');
-      warning.hidden=!button.disabled;
-      warning.textContent=`Apply ${money(active.bank.amount)} or choose another invoice to split this payment.`;
-      return;
-    }
-    $('#draft-remaining').textContent=valid?money(Math.abs(remaining)):'—';
-    $('#balance-label').textContent=remaining<0?'Overallocated':'Left to match';
-    $('#balance-message').classList.toggle('has-difference',!valid||remaining!==0);
+    let cash=0, credit=0, valid=true;
+    try{cash=C.sum(lines.map(line=>line.cash?C.cents(line.cash):0));credit=C.sum(lines.map(line=>line.deduction?C.cents(line.deduction):0));}catch{valid=false;}
+    const remaining=active.bank.amount-cash;
+    const ready=valid&&lines.length>0&&remaining===0&&lines.every(line=>line.input);
+    if(button)button.disabled=!ready;
+    const ledger=choicesForReceipt();
+    const left=C.sum([...new Set(lines.map(line=>line.input))].map(input=>ledger.get(input)?.outstanding??0))-cash-credit;
+    const [text,tone]=!valid?['Check the amounts','warn']:!lines.some(line=>line.input)?[button&&!editorOpen?'Tick the invoice that was paid':'','']:
+      remaining>0?[`${money(remaining)} left to match`,'warn']:remaining<0?[`Invoice is ${money(-remaining)} more than the payment`,'warn']:
+      left>0?[`Paid ${money(left)} less. It stays on the invoice.`,'warn']:['✓ Amount matches','good'];
+    result.hidden=!text;
+    result.textContent=text;
+    result.className=`compare-result ${tone}`;
   }
 
   function saveDraft(){working=readWorking();draftNote=$('#review-note')?.value??draftNote;}
@@ -1012,7 +1033,7 @@
         editorOpen=!editorOpen;
         if(editorOpen&&!working.length)working=[{input:'',cash:'',credit:'',deduction:''}];
         renderReceipt();
-        (editorOpen&&$('[data-partial-cash]')||$('#receipt-form [data-edit]')).focus();
+        (editorOpen&&$('#receipt-form .allocation input')||$('#receipt-form [data-edit]')).focus();
         return;
       }
       if(data.remove!==undefined || data.add!==undefined){saveDraft();if(data.add!==undefined)working.push({input:'',cash:'',credit:'',deduction:''});else working.splice(Number(data.remove),1);renderReceipt();if(data.add!==undefined)$('#receipt-form .allocation:last-child input')?.focus();return;}
@@ -1067,7 +1088,7 @@
   });
   document.addEventListener('input',event=>{
     if(event.target.id==='receipt-search'){receiptQuery=event.target.value;$('#receipt-list').innerHTML=renderReceiptList();}
-    if(event.target.closest('.allocation, [data-partial-cash]'))updateDraftBalance();
+    if(event.target.closest('.allocation'))updateDraftBalance();
   });
   $('#receipt-dialog').addEventListener('cancel',event=>{event.preventDefault();leaveReceipt();});
   $('#receipt-dialog').addEventListener('close',event=>{if(!event.target.open){active=null;document.body.classList.remove('reviewing');for(const row of document.querySelectorAll('tr.is-active')){row.classList.remove('is-active');row.removeAttribute('aria-current');}}});

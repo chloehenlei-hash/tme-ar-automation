@@ -506,6 +506,7 @@
       if(!items.every(unallocated))continue;
       plan.done=true;
       plan.row.category='suggested-split';
+      plan.row.hint=label;
       plan.row.reason=`${label} of this payer add up to the receipt. Confirm it matches the payer’s records.`;
       plan.row.allocations=items.map(item=>allocation(item,item.outstanding));
       claim(plan.row,items);
@@ -522,6 +523,7 @@
       if(cnOptions.length===1){
         const [{items,label,credits:picked,total}]=cnOptions;
         row.category='suggested-credit';
+        row.hint=label;
         row.reason=`${label||items[0].number} less unused credit note ${creditText(picked)} equals the receipt (${rm(total)} − ${rm(total-row.bank.amount)}). The bank reference does not name them, so check before confirming.`;
         row.allocations=knockOff(items,picked);
         for(const credit of picked)usedCredits.add(creditKey(credit));
@@ -545,7 +547,7 @@
         continue;
       }
       const near=whole.filter(set=>Math.abs(set.total-row.bank.amount)*100<=row.bank.amount).sort((a,b)=>Math.abs(a.total-row.bank.amount)-Math.abs(b.total-row.bank.amount))[0];
-      if(near){const gap=near.total-row.bank.amount;row.reason+=` ${near.label} total ${rm(near.total)}, ${rm(Math.abs(gap))} ${gap>0?'more':'less'} than the receipt.`;}
+      if(near){const gap=near.total-row.bank.amount;row.hint=`${near.label}: ${rm(near.total)} (${rm(Math.abs(gap))} ${gap>0?'more':'less'})`;row.reason+=` ${near.label} total ${rm(near.total)}, ${rm(Math.abs(gap))} ${gap>0?'more':'less'} than the receipt.`;}
     }
     for (const row of results){delete row.open;delete row.amountOnly;delete row.direct;}
     return results;

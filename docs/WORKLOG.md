@@ -65,3 +65,7 @@
 ## Demo removed
 
 - At the user's request the app has no demo. Sample results were mistaken for real ones. The sample batch is now a test fixture, and the list header names the loaded statement and its dates.
+
+## Simpler review
+
+- The review panel shows the bank statement and the invoice side by side with one short verdict. Longer reasons and the raw bank memo are under Details.
