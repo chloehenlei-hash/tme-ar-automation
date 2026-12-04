@@ -100,3 +100,39 @@ test('serves only the static app and its assets',async t=>{
   assert.equal((await fetch(`${base}/.env`)).status,404);
   assert.equal((await fetch(`${base}/.openai/hosting.json`)).status,404);
 });
+
+function autoCountPdf(title,pages,{window=false}={}){
+  const glyphs=Array.from({length:95},(_,index)=>String.fromCharCode(index+32));
+  const hex=text=>[...text].map(char=>(glyphs.indexOf(char)+3).toString(16).padStart(4,'0')).join('');
+  const cmap=`${glyphs.length} beginbfchar\n${glyphs.map((char,index)=>`<${(index+3).toString(16).padStart(4,'0')}> <${char.charCodeAt(0).toString(16).padStart(4,'0')}>`).join('\n')}\nendbfchar`;
+  const stream=text=>{
+    const data=deflateSync(Buffer.from(text));
+    if(window){data[0]=0x58;data[1]=0x85;}
+    return Buffer.concat([Buffer.from(`<</Filter /FlateDecode /Length ${data.length} >>\r\nstream\r\n`),data,Buffer.from('\r\nendstream')]);
+  };
+  const first=6, objects=['<</Type /Catalog /Pages 2 0 R >>',`<</Type /Pages /Kids [${pages.map((_,index)=>`${first+index*2} 0 R`).join(' ')}] >>`,'<</Font <</FNT0 4 0 R >> >>','<</Type /Font /Subtype /Type0 /ToUnicode 5 0 R >>',stream(cmap)];
+  pages.forEach((cells,index)=>{
+    objects.push(`<</Parent 2 0 R /Resources 3 0 R /Type /Page /Contents ${first+index*2+1} 0 R >>`);
+    objects.push(stream([[250,745,title],[540,714,`Page ${index+1} of ${pages.length}`],...cells].map(([x,y,text])=>`q BT /FNT0 8 Tf ${x} ${y} Td ${[text].flat().map(line=>`[ <${hex(line.slice(0,1))}> 4.5 <${hex(line.slice(1))}>] TJ`).join(' 0 -9.6 Td ')} ET Q`).join(' ')));
+  });
+  const file=Buffer.concat([Buffer.from('%PDF-1.4\r\n'),...objects.map((object,index)=>Buffer.concat([Buffer.from(`${index+1} 0 obj\r\n`),Buffer.from(object),Buffer.from('\r\nendobj\r\n')]))]);
+  return new File([file],'report.pdf');
+}
+const invoiceRow=(y,number,outstanding)=>[[36,y,'02/11/2026'],[85,y,'IN'],[102,y,number],[158,y,'300-A001'],[340,y,'1,250.00'],[382,y,'30'],[400,y,'02/12/2026'],[460,y,'32'],[508,y,outstanding],[562,y,outstanding],[200,y+1.3,'EXAMPLE']];
+
+test('reads AutoCount PDF reports and checks their printed totals',async()=>{
+  const debtors=await Inputs.readFile('debtors',autoCountPdf('Debtor Listing',[[[36,660,'300-A001'],[84,660,['EXAMPLE RETAIL SDN','BHD (NORTH)']],[216,660,'1 ROAD']],[[36,660,'3000-B02'],[84,660,'EXAMPLE BISTRO']]],{window:true}));
+  assert.deepEqual(debtors,[{code:'300-A001',name:'EXAMPLE RETAIL SDN BHD (NORTH)'},{code:'3000-B02',name:'EXAMPLE BISTRO'}]);
+  const pages=total=>[[[36,650,'Currency :'],[84,650,'MYR'],...invoiceRow(630,'TME-26-700001','1,250.00')],[...invoiceRow(630,'TME-26-700002','750.50'),[455,600,'Total :'],[540,601.3,total]]];
+  const invoices=await Inputs.readFile('invoices',autoCountPdf('Outstanding AR Invoice',pages('2,000.50')));
+  assert.deepEqual(invoices.map(row=>[row.number,row.code,row.outstanding,row.due]),[['TME-26-700001','300-A001',125000,'2026-12-02'],['TME-26-700002','300-A001',75050,'2026-12-02']]);
+  await assert.rejects(Inputs.readFile('invoices',autoCountPdf('Outstanding AR Invoice',pages('2,000.60'))),/do not add up/);
+  await assert.rejects(Inputs.readFile('debtors',autoCountPdf('Outstanding AR Invoice',pages('2,000.50'))),/Upload it under Outstanding Invoice List/);
+});
+
+test('refuses credit note PDFs whose numbers are cut off',async()=>{
+  const page=number=>[[[85,630,number],[131,630,'300-A001'],[412,630,'MYR'],[433,630,'1'],[491,630,'55.50'],[555,630,'55.50'],[384,600,'Count:'],[432,600,'1'],[494,600,'Total :'],[539,600,'55.50']]];
+  const complete=await Inputs.readFile('credits',autoCountPdf('AR Credit Note Listing',page('CN-004110')));
+  assert.equal(complete[0].available,5550);
+  await assert.rejects(Inputs.readFile('credits',autoCountPdf('AR Credit Note Listing',page('CN-2612-001'))),/last digit/);
+});

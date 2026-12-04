@@ -137,7 +137,7 @@
   }
 
   const ready=()=>required.every(kind=>state.uploads[kind])&&state.debtors.length>0&&state.invoices.length>0&&!C.validate(state).length;
-  const sourceFormat={debtors:'.gz,.xlsx,.csv,.tsv',invoices:'.gz,.xlsx,.csv,.tsv',credits:'.xlsx,.csv,.tsv',bank:'.pdf,.xlsx,.csv,.tsv',advice:'.pdf,.xlsx,.csv,.tsv'};
+  const sourceFormat={debtors:'.pdf,.gz,.xlsx,.csv,.tsv',invoices:'.pdf,.gz,.xlsx,.csv,.tsv',credits:'.pdf,.xlsx,.csv,.tsv',bank:'.pdf,.xlsx,.csv,.tsv',advice:'.pdf,.xlsx,.csv,.tsv'};
   const reviewLocked=()=>Object.keys(state.reviews).length>0;
 
   function fileButton(kind, text, disabled){
@@ -232,7 +232,7 @@
       <div class="source-line">${accountingSources.map(kind=>{
         const loaded=state.uploads[kind];
         const optional=kind==='credits';
-        return `<div class="source ${loaded?'done':''}"><h3 class="source-name">${sourceLabels[kind]}${optional?' (optional)':''}</h3><div class="source-status ${loaded?'good':''}" ${loaded?`title="${escape(loaded)}"`:''}>${loaded?`✓ ${isDemo()?'Loaded':'Uploaded'} · ${countLabel(state[kind].length,'record')}`:busy===kind?'Reading file…':optional?'Optional':'Awaiting upload'}</div>${isDemo()?'':`<div class="actions">${fileButton(kind,loaded?'Replace':'Upload',Boolean(busy)||Boolean(loaded&&reviewLocked()))}</div>`}</div>`;
+        return `<div class="source ${loaded?'done':''}"><h3 class="source-name">${sourceLabels[kind]}${optional?' (optional)':''}</h3><div class="source-status ${loaded?'good':''}" ${loaded?`title="${escape(loaded)}"`:''}>${loaded?`✓ ${isDemo()?'Loaded':'Uploaded'} · ${countLabel(state[kind].length,'record')}`:busy===kind?'Reading file…':optional?'Optional':'Awaiting upload'}</div>${isDemo()?'':`<div class="actions">${fileButton(kind,loaded?'Replace':'Upload',Boolean(busy)||Boolean(loaded&&reviewLocked()))}</div><small class="muted">${optional?'Excel or CSV':'PDF, Excel or CSV'}</small>`}</div>`;
       }).join('')}${renderOutletSource(unlocked,outletCount)}</div></div></section>
       <section class="panel" aria-labelledby="bank-title"><div class="panel-head"><h2 id="bank-title">${isDemo()?'Bank statement':'Upload bank statement'}</h2>${completed?'<span class="counter">✓ Check complete</span>':''}</div><div class="panel-body">
         ${isDemo()?`<div class="bank-actions"><button type="button" class="button secondary" data-run-existing ${busy?'disabled':''}>Run Sample Check</button><span class="formats">Sample bank statement · ${countLabel(state.bank.length,'receipt')}</span></div>`:unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'Replace Statement':'Upload Statement',Boolean(busy)||reviewLocked())}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>Check ${state.bank.length} Loaded Receipts</button>`:''}<span class="formats">Public Bank PDF, Excel or CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','Upload Statement',true)}<p class="bank-wait">${count===required.length?'Correct the accounting files to continue.':'Upload the Debtor List and Outstanding Invoice List first.'}</p></div>`}

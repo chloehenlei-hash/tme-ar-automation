@@ -48,3 +48,9 @@
 - Added the batch rail, contextual start action, full-width desktop table and action-based receipt reviewer. The reviewer can suggest partial payment where a verified payer has one referenced invoice. Review later stores a draft, and the export section presents both eligible test receipts and confirmed receipts on hold.
 - Preserved the existing browser-local finance sheet setting and synthetic demo. The standalone containing the original finance batch stays outside the repository.
 - Verify with `node --test`; open `dist/index.html` for the synthetic Demo.
+
+## AutoCount PDF uploads
+
+- Debtor List and Outstanding Invoice List accept the PDF exports of AutoCount's Debtor Listing and Outstanding AR Invoice. Invoice rows must add up to the total printed for each currency. Page numbering must be complete. The Debtor Listing prints no total to check.
+- AutoCount's AR Credit Note Listing PDF cuts the last digit off numbers such as CN-YYMM-NNNN, so that file is refused with an explanation. The listing also shows original amounts, not what is still available.
+- AutoCount PDFs declare a smaller compression window than they use. `pdfPageText` reads those streams as raw deflate.
