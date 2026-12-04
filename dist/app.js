@@ -1,13 +1,12 @@
 (function () {
   'use strict';
-  const C=window.TMECore, W=window.TMEWorkbook, I=window.TMEInputs, demo=window.TMEDemo;
+  const C=window.TMECore, W=window.TMEWorkbook, I=window.TMEInputs;
   const sheetStorageKey='tme-ar-finance-sheet-url';
   const sheetsLanding='https://docs.google.com/spreadsheets/u/0/';
   let financeSheet='';
   try{financeSheet=normalizeSheetUrl(localStorage.getItem(sheetStorageKey));}catch{}
-  let mode=window.location.hash==='#live'?'live':'demo';
-  const isDemo=()=>mode==='demo';
-  const storageKey=()=>isDemo()?'tme-ar-demo-v1':'tme-ar-workspace-v1';
+  const storageKey=()=>'tme-ar-workspace-v1';
+  try{localStorage.removeItem('tme-ar-demo-v1');if(/^#(demo|live)$/.test(window.location.hash))window.history.replaceState(null,'',window.location.pathname);}catch{}
   const required=['debtors','invoices'];
   const accountingSources=[...required,'credits'];
   const sheets=[...accountingSources,'bank','advice'];
@@ -74,10 +73,10 @@
   }
 
   function loadWorkspace(){
-    const initial=isDemo()?demo.create():bootstrap||current();
+    const initial=bootstrap||current();
     try{
       const next=decode(stored?JSON.parse(stored):initial);
-      if(!isDemo()&&next.source==='Recovered TME documents'&&initial.collections?.length){
+      if(next.source==='Recovered TME documents'&&initial.collections?.length){
         const present=new Set(next.collections.map(doc=>doc.id));
         next.collections=[...next.collections,...initial.collections.filter(doc=>!present.has(doc.id))];
         next.payerAliases=initial.payerAliases;
@@ -155,7 +154,7 @@
       label=kind?'Choose file':'View files';
       step='files';
     }else if(!showResults){
-      const loaded=isDemo()||state.bank.length>0;
+      const loaded=state.bank.length>0;
       title=loaded?'Check your bank payments':'Upload the bank statement';
       label=loaded?'Check payments':'Choose file';
       step=loaded?'check':'files';
@@ -196,8 +195,8 @@
 
   function renderOutletSource(unlocked,outletCount){
     const loaded=outletCount>0;
-    const status=loaded?`✓ ${isDemo()?'Loaded':'Uploaded'} · ${countLabel(outletCount,'payment advice')}`:busy==='advice'?'Reading file…':unlocked?'Optional · AEON-style payment details':'Upload the Debtor List and Outstanding Invoice List first';
-    return `<div class="source outlet-source ${loaded?'done':''}"><h3 class="source-name">Outlet Details (optional)</h3><div class="source-status ${loaded?'good':''}">${escape(status)}</div>${isDemo()?'':`<div class="actions">${fileButton('advice',loaded?'Add another':'Upload',Boolean(busy)||!unlocked)}<button type="button" class="text-button" data-advice-template>CSV template</button></div><small class="muted">Collection Advice PDF, Excel or CSV</small>`}</div>`;
+    const status=loaded?`✓ Uploaded · ${countLabel(outletCount,'payment advice')}`:busy==='advice'?'Reading file…':unlocked?'Optional · AEON-style payment details':'Upload the Debtor List and Outstanding Invoice List first';
+    return `<div class="source outlet-source ${loaded?'done':''}"><h3 class="source-name">Outlet Details (optional)</h3><div class="source-status ${loaded?'good':''}">${escape(status)}</div>${`<div class="actions">${fileButton('advice',loaded?'Add another':'Upload',Boolean(busy)||!unlocked)}<button type="button" class="text-button" data-advice-template>CSV template</button></div><small class="muted">Collection Advice PDF, Excel or CSV</small>`}</div>`;
   }
 
   function render(){
@@ -213,11 +212,7 @@
     const newButton=$('#new-batch');
     newButton.hidden=!hasArchive;
     newButton.disabled=Boolean(busy);
-    newButton.textContent=isDemo()?'Reset Demo':'Start New Batch';
-    const modeButton=$('[data-mode]');
-    $('#workspace-mode').textContent=isDemo()?'Demo':'Live batch';
-    modeButton.textContent=isDemo()?'Open Live Batch':'Back to Demo';
-    modeButton.disabled=Boolean(busy);
+    newButton.textContent='Start New Batch';
     const fileKinds=[...required,'bank',...(state.uploads.credits?['credits']:[]),...(state.uploads.advice||state.collections.length||state.advice.length?['advice']:[])];
     const shortFiles={debtors:'Debtors',invoices:'Invoices',bank:'Bank',credits:'Credit notes',advice:'Outlet details'};
     const outletCount=state.collections.length+new Set(state.advice.map(row=>row.reference.toUpperCase())).size;
@@ -228,20 +223,20 @@
     }
     $('#screen').innerHTML=`${renderNextStep(showResults,unlocked,exportReady.length)}
     <details class="file-panel" id="batch-files" ${!collapsed||filesOpen?'open':''}><summary><span class="file-heading">Batch files</span><span class="file-pills">${fileKinds.map(kind=>`<span class="file-pill ${state.uploads[kind]?'loaded':''}" title="${escape(state.uploads[kind]??sourceLabels[kind])}">${state.uploads[kind]?'✓ ':''}${shortFiles[kind]}</span>`).join('')}</span><span class="file-chevron" aria-hidden="true">⌄</span></summary><div class="file-content">
-      <section class="panel" aria-labelledby="source-title"><div class="panel-head"><h2 id="source-title">${isDemo()?'Accounting files':'Upload accounting files'}</h2><span class="counter">${isDemo()?'Sample data':`${count} of ${required.length} required files uploaded`}</span></div><div class="panel-body">
+      <section class="panel" aria-labelledby="source-title"><div class="panel-head"><h2 id="source-title">Upload accounting files</h2><span class="counter">${`${count} of ${required.length} required files uploaded`}</span></div><div class="panel-body">
       <div class="source-line">${accountingSources.map(kind=>{
         const loaded=state.uploads[kind];
         const optional=kind==='credits';
-        return `<div class="source ${loaded?'done':''}"><h3 class="source-name">${sourceLabels[kind]}${optional?' (optional)':''}</h3><div class="source-status ${loaded?'good':''}" ${loaded?`title="${escape(loaded)}"`:''}>${loaded?`✓ ${isDemo()?'Loaded':'Uploaded'} · ${countLabel(state[kind].length,'record')}`:busy===kind?'Reading file…':optional?'Optional':'Awaiting upload'}</div>${isDemo()?'':`<div class="actions">${fileButton(kind,loaded?'Replace':'Upload',Boolean(busy)||Boolean(loaded&&reviewLocked()))}</div><small class="muted">${optional?'Excel or CSV':'PDF, Excel or CSV'}</small>`}</div>`;
+        return `<div class="source ${loaded?'done':''}"><h3 class="source-name">${sourceLabels[kind]}${optional?' (optional)':''}</h3><div class="source-status ${loaded?'good':''}" ${loaded?`title="${escape(loaded)}"`:''}>${loaded?`✓ Uploaded · ${countLabel(state[kind].length,'record')}`:busy===kind?'Reading file…':optional?'Optional':'Awaiting upload'}</div>${`<div class="actions">${fileButton(kind,loaded?'Replace':'Upload',Boolean(busy)||Boolean(loaded&&reviewLocked()))}</div><small class="muted">${optional?'Excel or CSV':'PDF, Excel or CSV'}</small>`}</div>`;
       }).join('')}${renderOutletSource(unlocked,outletCount)}</div></div></section>
-      <section class="panel" aria-labelledby="bank-title"><div class="panel-head"><h2 id="bank-title">${isDemo()?'Bank statement':'Upload bank statement'}</h2>${completed?'<span class="counter">✓ Check complete</span>':''}</div><div class="panel-body">
-        ${isDemo()?`<div class="bank-actions"><button type="button" class="button secondary" data-run-existing ${busy?'disabled':''}>Run Sample Check</button><span class="formats">Sample bank statement · ${countLabel(state.bank.length,'receipt')}</span></div>`:unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'Replace Statement':'Upload Statement',Boolean(busy)||reviewLocked())}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>Check ${state.bank.length} Loaded Receipts</button>`:''}<span class="formats">Public Bank PDF, Excel or CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','Upload Statement',true)}<p class="bank-wait">${count===required.length?'Correct the accounting files to continue.':'Upload the Debtor List and Outstanding Invoice List first.'}</p></div>`}
+      <section class="panel" aria-labelledby="bank-title"><div class="panel-head"><h2 id="bank-title">Upload bank statement</h2>${completed?'<span class="counter">✓ Check complete</span>':''}</div><div class="panel-body">
+        ${unlocked?`<div class="bank-actions">${fileButton('bank',state.checked?'Replace Statement':'Upload Statement',Boolean(busy)||reviewLocked())}${state.bank.length&&!state.checked?`<button class="button secondary" data-run-existing ${busy?'disabled':''}>Check ${state.bank.length} Loaded Receipts</button>`:''}<span class="formats">Public Bank PDF, Excel or CSV</span></div>`:`<div class="bank-actions">${fileButton('bank','Upload Statement',true)}<p class="bank-wait">${count===required.length?'Correct the accounting files to continue.':'Upload the Debtor List and Outstanding Invoice List first.'}</p></div>`}
         <div id="progress" class="progress" ${busy==='bank'||completed?'':'hidden'}><div class="progress-label"><span id="progress-label">${escape(progressLabel||'Check complete')}</span><span id="progress-value">${completed&&busy!=='bank'?100:progress}%</span></div><div class="track" role="progressbar" aria-label="Reconciliation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${completed&&busy!=='bank'?100:progress}"><div id="progress-bar" class="bar" style="width:${completed&&busy!=='bank'?100:progress}%"></div></div></div>
       </div></section></div></details>
       <div class="work-area ${revealResults&&!reducedMotion()?'reveal':''}"><div id="results">${showResults?renderResults():''}</div><aside class="batch-sidebar" aria-label="Batch tools">
       ${showResults?renderORExport(exportReady):''}
       ${renderCollections()}
-      <details id="advanced" class="advanced" ${extrasOpen?'open':''}><summary>${isDemo()?'Batch history':'Finance tools'}</summary>${isDemo()?'':`<div class="actions"><a href="${escape(financeSheet||sheetsLanding)}" target="_blank" rel="noopener noreferrer">${financeSheet?'Open Finance Sheet':'Open Google Sheets'}</a><button type="button" class="text-button" data-sheet-link>Set Finance Sheet Link</button><button type="button" id="backup" class="button secondary small">Download Backup</button><label class="file"><span class="button secondary small">Restore Backup</span><input type="file" id="restore" aria-label="Restore backup" accept=".json,application/json" ${busy?'disabled':''}></label></div>`}${renderExports()}</details></aside></div>`;
+      <details id="advanced" class="advanced" ${extrasOpen?'open':''}><summary>Finance tools</summary>${`<div class="actions"><a href="${escape(financeSheet||sheetsLanding)}" target="_blank" rel="noopener noreferrer">${financeSheet?'Open Finance Sheet':'Open Google Sheets'}</a><button type="button" class="text-button" data-sheet-link>Set Finance Sheet Link</button><button type="button" id="backup" class="button secondary small">Download Backup</button><label class="file"><span class="button secondary small">Restore Backup</span><input type="file" id="restore" aria-label="Restore backup" accept=".json,application/json" ${busy?'disabled':''}></label></div>`}${renderExports()}</details></aside></div>`;
     revealResults=false;
     if(persistError)notify(persistError,true);
   }
@@ -393,14 +388,14 @@
     return `<section class="outlet-page" aria-labelledby="outlet-title">
       <div class="outlet-head"><div><h2 id="outlet-title" tabindex="-1">Outlet details</h2><p class="muted">Upload how a head-office payment splits across outlets and invoices. The bank check re-runs after each upload.</p></div><button type="button" class="button secondary" data-rail="payments">Back to payments</button></div>
       <div class="outlet-upload">
-        <label class="outlet-drop ${isDemo()?'disabled':''}" id="outlet-drop"><input type="file" multiple data-import="advice" accept="${sourceFormat.advice}" aria-label="Upload outlet details" ${isDemo()||busy?'disabled':''}><strong>${busy==='advice'?'Reading file…':'Drop files here or choose files'}</strong><span class="muted">Collection Advice PDF, Excel or CSV · several at once</span>${isDemo()?'<span class="muted">Uploads are available in Live Batch.</span>':''}</label>
+        <label class="outlet-drop" id="outlet-drop"><input type="file" multiple data-import="advice" accept="${sourceFormat.advice}" aria-label="Upload outlet details" ${busy?'disabled':''}><strong>${busy==='advice'?'Reading file…':'Drop files here or choose files'}</strong><span class="muted">Collection Advice PDF, Excel or CSV · several at once</span></label>
         <div class="outlet-template"><strong>No advice from the payer?</strong><span class="muted">Download a template that already lists the ${countLabel(waiting.length,'waiting payment')} with bank reference and amount. Fill in InvoiceNo, DebtorCode and CashAmount, then upload it here.</span><button type="button" class="button secondary small" data-outlet-template ${waiting.length?'':'disabled'}>Download template</button></div>
       </div>
       <div class="outlet-list-head"><h3>Head-office payments · ${rows.length}</h3><span class="muted">${countLabel(waiting.length,'payment')} waiting · ${money(C.sum(waiting.map(row=>row.item.bank.amount)))}</span></div>
       <div class="outlet-columns" aria-hidden="true"><span>Payer</span><span>Bank ref.</span><span class="money">Received</span><span>Status</span></div>
       <div class="outlet-list">${rows.length?rows.map(rowHtml).join(''):'<p class="empty">No payments need outlet details.</p>'}</div>
       <div class="outlet-list-head"><h3>Uploaded outlet details · ${files.length}</h3></div>
-      <div class="outlet-files">${files.length?files.map(file=>`<div class="outlet-file"><span><strong>${escape(file.name)}</strong><small>${file.detail}</small></span><span class="chip ${file.ok?'good':'warn'}">${file.ok?'Matched':'Not matched'}</span>${file.note&&!file.ok?`<small class="muted outlet-file-note">${escape(file.note)}</small>`:''}${isDemo()?'':`<button type="button" class="text-button" data-remove-advice="${escape(file.kind)}:${escape(file.id)}">Remove</button>`}</div>`).join(''):'<p class="empty">No outlet details uploaded yet.</p>'}</div>
+      <div class="outlet-files">${files.length?files.map(file=>`<div class="outlet-file"><span><strong>${escape(file.name)}</strong><small>${file.detail}</small></span><span class="chip ${file.ok?'good':'warn'}">${file.ok?'Matched':'Not matched'}</span>${file.note&&!file.ok?`<small class="muted outlet-file-note">${escape(file.note)}</small>`:''}${`<button type="button" class="text-button" data-remove-advice="${escape(file.kind)}:${escape(file.id)}">Remove</button>`}</div>`).join(''):'<p class="empty">No outlet details uploaded yet.</p>'}</div>
     </section>`;
   }
 
@@ -440,12 +435,18 @@
     return html;
   }
 
+  function statementLabel(){
+    const dates=state.bank.map(row=>row.date).sort();
+    const period=dates.length?dates[0]===dates.at(-1)?receiptDate(dates[0]):`${receiptDate(dates[0])} to ${receiptDate(dates.at(-1))}`:'';
+    return [state.uploads.bank,period,countLabel(results.length,'receipt')].filter(Boolean).join(' · ');
+  }
+
   function renderResults(){
     const sets=resultSets();
     const issueCounts=new Map();
     for(const item of sets.fail){const key=item.category;issueCounts.set(key,(issueCounts.get(key)??0)+1);}
     if(!issueCounts.has(issueFilter))issueFilter='';
-    return `<section class="panel results-panel" aria-labelledby="results-title"><div class="review-heading"><h2 id="results-title">Transactions</h2><span class="muted">${countLabel(results.length,'receipt')}</span></div>
+    return `<section class="panel results-panel" aria-labelledby="results-title"><div class="review-heading"><h2 id="results-title">Transactions</h2><span class="muted">${escape(statementLabel())}</span></div>
       <div class="status-cards" role="group" aria-label="Receipt status">${renderStatusCards(sets)}</div>
       <div class="transaction-toolbar">
       <div class="result-tools"><input type="search" id="receipt-search" aria-label="Search receipts" placeholder="Search" value="${escape(receiptQuery)}">${resultView==='fail'?`<select id="issue-filter" aria-label="Review reason"><option value="">All reasons</option>${[...new Set([...issueOrder,...issueCounts.keys()])].filter(key=>issueCounts.has(key)).map(key=>`<option value="${key}" ${issueFilter===key?'selected':''}>${escape(statuses[key]?.[0]??key)} (${issueCounts.get(key)})</option>`).join('')}</select>`:''}</div></div>
@@ -516,7 +517,7 @@
       <div class="or-export-head"><div><h2 tabindex="-1">Bulk OR Export</h2><p class="export-total">${money(C.sum(ready.map(item=>item.bank.amount)))}</p><span class="muted">${countLabel(ready.length,'receipt')} ready</span></div>
       <button type="button" class="button secondary" data-export-toggle aria-expanded="${exportOpen&&ready.length>0}" ${ready.length?'':'disabled'}>Export Test XLS</button></div>
       ${held.length?`<details class="export-held" ${exportOpen?'open':''}><summary>${countLabel(held.length,'confirmed receipt')} on hold</summary><ul>${held.join('')}</ul></details>`:!ready.length&&!state.batches.length?'<p class="muted export-hint">Confirm receipts to unlock export.</p>':''}
-      ${exportOpen&&ready.length?`<form class="export-form" id="export-form"><label class="field">AutoCount Payment Method<input name="method" maxlength="20" placeholder="Payment method code" ${isDemo()?'value="BANK"':''} required></label><button class="button primary">Download XLS</button></form>`:''}</section>`;
+      ${exportOpen&&ready.length?`<form class="export-form" id="export-form"><label class="field">AutoCount Payment Method<input name="method" maxlength="20" placeholder="Payment method code" required></label><button class="button primary">Download XLS</button></form>`:''}</section>`;
   }
 
   function renderExports(){
@@ -779,7 +780,7 @@
     if(!method || method.length>20 || /[\u0000-\u001f]/.test(method))throw new Error('Enter a valid AutoCount PaymentMethod code.');
     const items=exportable();
     if(!items.length)throw new Error('No eligible approved receipts.');
-    const at=stamp(), keys=items.map(item=>item.key), id=`${isDemo()?'TME-DEMO':'TME-TEST'}-${at.slice(0,10)}-${state.batches.length+1}`;
+    const at=stamp(), keys=items.map(item=>item.key), id=`TME-TEST-${at.slice(0,10)}-${state.batches.length+1}`;
     const rows=buildPaymentRows(items,method);
     const file=W.makeXls(rows);
     save({...state,batches:[{id,at,keys,total:C.sum(items.map(item=>item.bank.amount)),rows},...state.batches]});
@@ -850,7 +851,7 @@
 
   async function importSource(input,kind,recheckAfter=true){
     const file=input.files[0];
-    if(!file||busy||isDemo())return;
+    if(!file||busy)return;
     if(kind==='bank'){await checkBank(file);return;}
     if(kind!=='advice'&&state.uploads[kind]&&reviewLocked())throw new Error('This batch has reviewed receipts. Start a new batch to replace the accounting files.');
     busy=kind;notify('');render();
@@ -879,26 +880,6 @@
       busy='';render();
     }
     if(recheck)await checkBank();
-  }
-
-  function showWorkspace(nextMode){
-    if(busy)return;
-    mode=nextMode;
-    page='main';outletOpen.clear();selected.clear();lastBulk=null;
-    try{window.history.replaceState(null,'',isDemo()?'#demo':'#live');}catch{}
-    stored=read();
-    state=loadWorkspace();
-    drafts.clear();
-    active=null;
-    filesOpen=false;issueFilter='';receiptQuery='';
-    progressLabel='';
-    persistError='';
-    if($('#advanced'))$('#advanced').open=false;
-    extrasOpen=false;exportOpen=false;
-    recalculate();
-    completed=Boolean(state.checked&&ready());
-    resultView=initialResultView();
-    notify('');render();
   }
 
   function beginReview(view){
@@ -942,8 +923,7 @@
       if(data.bulkClear!==undefined){selected.clear();$('#receipt-list').innerHTML=renderReceiptList();return;}
       if(data.bulkUndo!==undefined){undoBulk();return;}
       if(data.bulkDismiss!==undefined){lastBulk=null;updateBulkBar();return;}
-      if(data.sheetLink!==undefined&&!isDemo()){configureFinanceSheet();return;}
-      if(data.mode!==undefined){showWorkspace(isDemo()?'live':'demo');return;}
+      if(data.sheetLink!==undefined){configureFinanceSheet();return;}
       if(data.rail){
         if(data.rail==='outlets'){
           if(active)leaveReceipt();
@@ -1046,9 +1026,6 @@
       if(button.id==='backup'){download(`TME-workspace-${stamp().slice(0,10)}.json`,JSON.stringify(state),'application/json');return;}
       if(data.newBatch!==undefined){
         exportOpen=false;
-        if(isDemo()){
-          save(demo.create());drafts.clear();completed=true;progressLabel='';resultView=initialResultView();filesOpen=false;issueFilter='';receiptQuery='';notify('');render();return;
-        }
         if(!window.confirm('Start a new batch? The current files and reviews will download as a backup.'))return;
         download(`TME-workspace-${stamp().slice(0,10)}.json`,JSON.stringify(state),'application/json');
         save({...current(),batches:state.batches});drafts.clear();completed=false;progressLabel='';extrasOpen=false;filesOpen=false;issueFilter='';receiptQuery='';resultView='success';$('#advanced').open=false;notify('');render();return;
@@ -1078,7 +1055,7 @@
     try {
       if(input.dataset.import==='advice'&&input.multiple){await importAdviceFiles(input.files);return;}
       if(input.dataset.import){await importSource(input,input.dataset.import);return;}
-      if(!input.files[0]||isDemo())return;
+      if(!input.files[0])return;
       if(input.files[0].size>20_000_000)throw new Error('The backup file is too large.');
       if(sheets.some(kind=>state[kind].length))throw new Error('This batch already has data. Start a new batch before restoring a backup.');
       const next=decode(JSON.parse(await input.files[0].text()));
@@ -1103,7 +1080,7 @@
   });
   document.addEventListener('dragover',event=>{
     const zone=event.target.closest?.('#outlet-drop');
-    if(!zone||isDemo()||busy)return;
+    if(!zone||busy)return;
     event.preventDefault();zone.classList.add('dragging');
   });
   document.addEventListener('dragleave',event=>{event.target.closest?.('#outlet-drop')?.classList.remove('dragging');});
@@ -1111,7 +1088,7 @@
     const zone=event.target.closest?.('#outlet-drop');
     if(!zone)return;
     event.preventDefault();zone.classList.remove('dragging');
-    if(isDemo()||busy)return;
+    if(busy)return;
     importAdviceFiles(event.dataTransfer.files).catch(error=>notify(error.message,true));
   });
   document.addEventListener('toggle',event=>{

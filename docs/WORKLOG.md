@@ -61,3 +61,7 @@
 - A short payment that names its invoices takes an unused credit note of the same account when exactly one set of up to three covers the gap. Without a named invoice it is only a suggestion in Needs Review. Receipts with a deduction stay on hold for OR export.
 - Audited matches against a later outstanding list. Amount-only matches for an unknown payer were often wrong, so they moved to Needs Review. A lone combination of invoices that adds up is no longer preselected. Whole months or the dates named in the bank memo are.
 - Payer names now tolerate missing spaces, names cut by the bank and small spelling differences. Near spellings show "Check name" and are left out of bulk confirmation, as are all suggestions.
+
+## Demo removed
+
+- At the user's request the app has no demo. Sample results were mistaken for real ones. The sample batch is now a test fixture, and the list header names the loaded statement and its dates.

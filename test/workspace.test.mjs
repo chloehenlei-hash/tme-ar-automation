@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import Core from '../dist/core.js';
 import Workbook from '../dist/workbook.js';
 import Inputs from '../dist/inputs.js';
-import Demo from '../dist/demo.js';
+import Demo from './fixtures/sample.cjs';
 import {previewServer} from '../scripts/preview.mjs';
 
 test('all browser scripts parse',()=>{
@@ -18,7 +18,7 @@ test('all browser scripts parse',()=>{
   }
 });
 
-test('preloaded demo resolves one receipt across three outlets',()=>{
+test('sample batch resolves one receipt across three outlets',()=>{
   const data=Demo.create();
   assert.deepEqual(Core.validate(data),[]);
   const report=Core.reviewCollection(data.collections[0],data);
@@ -93,7 +93,7 @@ test('serves only the static app and its assets',async t=>{
   const page=await fetch(base);
   assert.equal(page.status,200);
   assert.match(await page.text(),/Receipt Reconciliation/);
-  for(const file of ['style.css','app.js','core.js','demo.js','inputs.js','workbook.js']){
+  for(const file of ['style.css','app.js','core.js','inputs.js','workbook.js']){
     const asset=await fetch(`${base}/${file}`,{method:'HEAD'});
     assert.equal(asset.status,200);
   }

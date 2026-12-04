@@ -1,7 +1,7 @@
 # TME AR Automation
 
 - Read `PROJECT_HANDOVER.md` and `docs/WORKLOG.md` before starting a new task. Confirm the working tree and branch before editing.
-- Preserve the existing English, single-page workflow. Opening the app goes to Demo with synthetic data and visible results. Live batch data and Demo data use different browser storage keys.
+- Preserve the existing English, single-page workflow. The app has no demo mode. It opens on the user's own files, and synthetic data lives only in `test/fixtures/`.
 - In Live, the Debtor List and Outstanding Invoice List are required. Credit Note and Payment Advice are optional. Keep file errors and reconciliation reasons readable. Keep unmatched receipts grouped by reason.
 - Treat amounts as integer cents. Resolve a Collection Advice line to an exact invoice number or a uniquely recorded reference, then identify its DebtorCode and outlet. Verify the payer or bank reference and the cash total before allocating an incoming receipt. Keep unverified or ambiguous cases for review.
 - Skip GrabMart and Touch ’n Go before matching, review and export. Keep their read-only Ignored records visible. Preserve the existing treatment of other payment gateways unless the user requests a rule change.

@@ -6,7 +6,7 @@ const tree=new URL('../dist/',import.meta.url);
 const assets=new Map([
   ['index.html','text/html; charset=utf-8'],
   ['style.css','text/css; charset=utf-8'],
-  ...['app','core','demo','inputs','workbook'].map(name=>[`${name}.js`,'text/javascript; charset=utf-8'])
+  ...['app','core','inputs','workbook'].map(name=>[`${name}.js`,'text/javascript; charset=utf-8'])
 ]);
 
 export function previewServer(){

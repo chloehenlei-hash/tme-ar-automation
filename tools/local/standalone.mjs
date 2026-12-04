@@ -5,7 +5,7 @@ if(!outputPath)throw new Error('Provide an output HTML path, and optionally a pr
 if(collectionPath&&!workspacePath)throw new Error('An advice JSON needs a workspace JSON to accompany it.');
 const dist=new URL('../../dist/',import.meta.url);
 const readAsset=file=>readFile(new URL(file,dist),'utf8');
-const assets=['core.js','workbook.js','inputs.js','demo.js','app.js'];
+const assets=['core.js','workbook.js','inputs.js','app.js'];
 let markup=await readAsset('index.html');
 const stylesheet=await readAsset('style.css');
 markup=markup.replace('<link rel="stylesheet" href="style.css">',()=>`<style>${stylesheet}</style>`);
