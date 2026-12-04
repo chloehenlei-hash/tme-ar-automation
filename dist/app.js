@@ -598,7 +598,7 @@
     }
     if(editable&&!isIgnored(active))actions+='<button type="button" class="button secondary" data-review-later>Later</button><button type="button" class="button secondary" data-ignore>Ignore</button>';
     else if(!currentBatch&&active.category!=='ignored')actions='<button type="button" class="button secondary" data-reopen>Reopen</button>';
-    const body=`<div class="compare">${renderBankSide()}${renderInvoiceSide(candidates,debtors,deciding)}</div>
+    const body=`${renderChecks(candidates,debtors,deciding)}
       ${deciding?'<p id="balance-message" class="compare-result" aria-live="polite" hidden></p>':''}
       ${currentBatch?`<p class="muted">Exported in ${escape(currentBatch)}</p>`:exportIssue?`<p class="muted">Not in OR export: ${escape(exportIssue)}</p>`:''}
       <div class="actions compare-actions">${actions}</div>`;
@@ -625,40 +625,63 @@
     }[active.category]??[statuses[active.category]?.[0]??'Check this payment','warn'];
   }
 
-  const compareRow=(label,value,kind='')=>value?`<div class="compare-row ${kind}"><dt>${label}</dt><dd>${value}</dd></div>`:'';
   const bankSays=memo=>memo.replace(/^.*?\bNO:\s*\d{6}/i,'').replace(/^IMEPS\d+\s+\d{5}/i,'').replace(/^X+\d{4}\s*/i,'').trim()||memo;
 
-  function renderBankSide(){
-    return `<section class="compare-side" aria-labelledby="bank-side"><h3 id="bank-side">Bank statement</h3><dl>
-      ${compareRow('Bank says',escape(bankSays(active.bank.memo)),'name')}${compareRow('Date',escape(receiptDate(active.bank.date)))}${compareRow('Paid',money(active.bank.amount),'total')}</dl></section>`;
+  // The bank text names an invoice by its last six digits, or by three digits after another invoice: "088514,823".
+  function bankNames(memo,number){
+    const digits=number.replace(/\D/g,''), tail=digits.slice(-6);
+    return digits.length>=6&&(new RegExp(`(?<!\\d)(?:\\d{2})?${tail}(?!\\d)`).test(memo)||new RegExp(`${tail.slice(0,3)}\\d{3}(?:\\s*[,/&]\\s*\\d{3})*\\s*[,/&]\\s*${tail.slice(3)}(?!\\d)`).test(memo));
   }
 
-  function renderInvoiceSide(candidates,debtors,deciding){
-    const wrap=content=>`<section class="compare-side" aria-labelledby="invoice-side"><h3 id="invoice-side">Invoice</h3>${content}</section>`;
-    if(deciding&&editorOpen)return wrap(renderAllocationEditor());
+  function renderChecks(candidates,debtors,deciding){
+    const memo=bankSays(active.bank.memo), editing=deciding&&editorOpen;
     const ledger=new Map(state.invoices.map(item=>[invoiceLabel(item),item]));
     const lines=working.filter(line=>line.input);
     const chosen=[...new Set(lines.map(line=>line.input))].map(input=>({input,item:ledger.get(input)}));
-    const notes=lines.filter(line=>line.credit).map(line=>compareRow('Credit note',`${escape(line.credit)} <strong>− RM ${escape(line.deduction)}</strong>`)).join('');
+    const listed=candidates.length?candidates:chosen.map(({item})=>item).filter(Boolean);
     const name=code=>escape(debtors.get(code)??code);
-    if(candidates.length){
-      const same=new Set(candidates.map(item=>item.code)).size===1;
-      return wrap(`${active.splitOptions?.length?renderSplitOptions(active,debtors):''}${same?`<p class="compare-customer">${name(candidates[0].code)}</p>`:''}<div class="invoice-list">${candidates.map((item,index)=>`<label class="invoice-option"><input type="checkbox" data-candidate="${index}" aria-label="Select ${escape(item.number)}" ${working.some(line=>line.input===invoiceLabel(item))?'checked':''}><span><strong>${escape(item.number)}</strong><small>${same?'':`${name(item.code)} · `}${escape(receiptDate(item.date))}</small></span><strong class="money">${money(item.outstanding)}</strong></label>`).join('')}${chosen.filter(({input})=>!candidates.some(item=>invoiceLabel(item)===input)).map(({input,item})=>`<div class="invoice-option"><span><strong>${escape(item?.number??input)}</strong></span><strong class="money">${item?money(item.outstanding):''}</strong></div>`).join('')}</div>`);
-    }
-    if(!chosen.length){
-      const missing=['likely-or','unmatched'].includes(active.category)?[...new Set(active.reason.match(/TME-\d{2}-\d{6}/g)??[])].join(', '):'';
-      const codes=active.payerCodes??[];
-      const hint=isIgnored(active)||active.category==='non-ar'?'':missing?`${missing} is not in your outstanding list. It may already have an OR.`:active.hint||(active.category==='duplicate'?'Check the bank statement first.':active.category==='outlet-advice'?'Upload their payment advice in Outlet details.':active.category==='unmatched'?'Name is not in your Debtor List.':active.reason.includes('dated after')?'Open invoices are dated after this payment.':'');
-      return wrap(`<div class="compare-none"><strong>${isIgnored(active)||active.category==='non-ar'?'None needed':active.category==='duplicate'?'Not checked':active.category==='outlet-advice'?'Not sure which':'None found'}</strong>${hint?`<span>${escape(hint)}</span>`:''}</div>${codes.length?`<dl>${compareRow('Customer',name(codes[0])+(codes.length>1?` <small>+${codes.length-1} outlets</small>`:''),'name')}</dl>`:''}`);
-    }
-    const credit=C.sum(lines.map(line=>line.deduction?C.cents(line.deduction):0));
-    const due=C.sum(chosen.map(({item})=>item?.outstanding??0))-credit;
-    if(chosen.length===1&&chosen[0].item){
-      const [{item}]=chosen;
-      return wrap(`<dl>${compareRow('Customer',name(item.code),'name')}${compareRow('Date',item.date?escape(receiptDate(item.date)):'')}${compareRow('Invoice no.',escape(item.number))}${notes?compareRow('Invoice',money(item.outstanding))+notes:''}${compareRow(notes?'To pay':'Amount',money(due),'total')}</dl>`);
-    }
-    const same=new Set(chosen.map(({item})=>item?.code)).size===1;
-    return wrap(`${active.hint?`<p class="compare-hint">${escape(active.hint)}</p>`:''}${same&&chosen[0].item?`<p class="compare-customer">${name(chosen[0].item.code)}</p>`:''}<div class="invoice-list">${chosen.map(({input,item})=>`<div class="invoice-option"><span><strong>${escape(item?.number??input)}</strong>${item?`<small>${same?'':`${name(item.code)} · `}${item.date?escape(receiptDate(item.date)):''}</small>`:''}</span><strong class="money">${item?money(item.outstanding):''}</strong></div>`).join('')}</div><dl>${notes}${compareRow('Total',money(due),'total')}</dl>`);
+    const none=isIgnored(active)||active.category==='non-ar';
+    const advised=adviceMatched.includes(active.reason);
+    const known=active.payerCodes??[];
+    const codes=[...new Set(listed.map(item=>item.code))];
+    const customers=codes.length?codes:known;
+    // Wider groups come from whole-period matches, so their first names already agree with the payer.
+    const group=['suggested-split','split-options'].includes(active.category);
+    const nameOk=!none&&(advised||known.length>0&&!active.similarPayer&&(group||customers.every(code=>known.includes(code))));
+    const customerText=customers.length?`${name(customers[0])}${customers.length>1?` <small>+${countLabel(customers.length-1,"outlet")}</small>`:''}`:`<span class="missing">${none?'—':active.category==='duplicate'?'Not checked':'Not in Debtor List'}</span>`;
+
+    const named=listed.filter(item=>bankNames(memo,item.number)).map(item=>item.number);
+    const absent=['likely-or','unmatched'].includes(active.category)?[...new Set(active.reason.match(/TME-\d{2}-\d{6}/g)??[])]:[];
+    const order=/\bDO[\s-]*\d{3,}/i.exec(memo)?.[0];
+    const bankNumber=advised?'On payment advice':[...named,...absent].join(', ')||order||'Not written';
+    // Until something is ticked, compare with the invoices the payer named, so the row that differs stands out.
+    const shown=chosen.length?chosen:active.referenceMatched?listed.filter(item=>named.includes(item.number)).map(item=>({item})):[];
+    const numberOk=shown.length>0&&(advised||shown.every(({item})=>item&&bankNames(memo,item.number)));
+
+    let credit=0, readable=true;
+    try{credit=C.sum(lines.map(line=>line.deduction?C.cents(line.deduction):0));}catch{readable=false;}
+    const due=C.sum(shown.map(({item})=>item?.outstanding??0))-credit;
+    const amountOk=readable&&shown.length>0&&due===active.bank.amount;
+
+    const invoiceRow=(item,index)=>{
+      const text=`<span><strong>${escape(item.number)}</strong><small>${codes.length>1?`${name(item.code)} · `:''}${item.date?escape(receiptDate(item.date)):''}</small></span><strong class="money">${money(item.outstanding)}</strong>`;
+      return candidates.length?`<label class="invoice-option"><input type="checkbox" data-candidate="${index}" aria-label="Select ${escape(item.number)}" ${working.some(line=>line.input===invoiceLabel(item))?'checked':''}>${text}</label>`:`<div class="invoice-option">${text}</div>`;
+    };
+    const extra=candidates.length?chosen.map(({item})=>item).filter(item=>item&&!candidates.includes(item)):[];
+    const single=listed.length===1&&!candidates.length;
+    const hint=active.category==='outlet-advice'?active.hint||'Upload their payment advice in Outlet details':active.category==='duplicate'?'Not checked':active.reason.includes('dated after')?'Only newer invoices':absent.length?'Not in list':'None found';
+    const numberText=single?`<strong>${escape(listed[0].number)}</strong>${listed[0].date?`<small class="block">${escape(receiptDate(listed[0].date))}</small>`:''}`:
+      listed.length?`${active.hint?`<p class="compare-hint">${escape(active.hint)}</p>`:''}${candidates.length&&active.splitOptions?.length?renderSplitOptions(active,debtors):''}<div class="invoice-list">${listed.map(invoiceRow).join('')}${extra.map(item=>`<div class="invoice-option"><span><strong>${escape(item.number)}</strong></span><strong class="money">${money(item.outstanding)}</strong></div>`).join('')}</div>`:
+      `<span class="missing">${none?'—':escape(hint)}</span>`;
+    const credits=lines.filter(line=>line.credit).map(line=>`<small class="block">Less credit note ${escape(line.credit)}: RM ${escape(line.deduction)}</small>`).join('');
+    const amountText=shown.length?`<strong class="figure">${readable?money(due):'—'}</strong>${credits}`:`<span class="missing">${none?'—':candidates.length?'Tick an invoice':'—'}</span>`;
+
+    const row=(label,bank,invoice,ok)=>`<tr class="${ok||none?'':'unmatched'}"><th scope="row">${label}</th><td>${bank}</td><td>${invoice}</td><td class="tick">${ok?'<span class="tick-on" role="img" aria-label="Matches">✓</span>':`<span class="tick-off" role="img" aria-label="${none?'Not needed':'Does not match'}"></span>`}</td></tr>`;
+    return `<table class="checks"><thead><tr><td></td><th scope="col">Bank statement</th><th scope="col">Invoice</th><td></td></tr></thead><tbody>
+      ${row('Name',`<strong>${escape(memo)}</strong><small class="block">${escape(receiptDate(active.bank.date))}</small>`,customerText,nameOk)}
+      ${row('Invoice no.',escape(bankNumber),editing?'<span class="missing">Choose below</span>':numberText,!editing&&numberOk)}
+      ${row('Amount',`<strong class="figure">${money(active.bank.amount)}</strong>`,editing?'<span class="missing">Choose below</span>':amountText,!editing&&amountOk)}
+    </tbody></table>${editing?`<div class="check-editor">${renderAllocationEditor()}</div>`:''}`;
   }
 
   function renderSplitOptions(receipt,debtors){
@@ -693,9 +716,9 @@
     if(button)button.disabled=!ready;
     const ledger=choicesForReceipt();
     const left=C.sum([...new Set(lines.map(line=>line.input))].map(input=>ledger.get(input)?.outstanding??0))-cash-credit;
-    const [text,tone]=!valid?['Check the amounts','warn']:!lines.some(line=>line.input)?[button&&!editorOpen?'Tick the invoice that was paid':'','']:
+    const [text,tone]=!valid?['Check the amounts','warn']:!lines.some(line=>line.input)?['','']:
       remaining>0?[`${money(remaining)} left to match`,'warn']:remaining<0?[`Invoice is ${money(-remaining)} more than the payment`,'warn']:
-      left>0?[`Paid ${money(left)} less. It stays on the invoice.`,'warn']:['✓ Amount matches','good'];
+      left>0?[`Paid ${money(left)} less. It stays on the invoice.`,'warn']:editorOpen?['✓ Amount matches','good']:['',''];
     result.hidden=!text;
     result.textContent=text;
     result.className=`compare-result ${tone}`;
@@ -1066,7 +1089,7 @@
       const label=invoiceLabel(item);
       working=working.filter(line=>line.input!==label);
       if(input.checked)working.push({input:label,cash:amount(item.outstanding),credit:'',deduction:''});
-      if(editorOpen){renderReceipt();$(`[data-candidate="${input.dataset.candidate}"]`)?.focus();}else updateDraftBalance();
+      const offset=$('.checks .invoice-list')?.scrollTop??0;renderReceipt();if($('.checks .invoice-list'))$('.checks .invoice-list').scrollTop=offset;$(`[data-candidate="${input.dataset.candidate}"]`)?.focus({preventScroll:true});
       return;
     }
     if(input.dataset.select!==undefined){input.checked?selected.add(input.dataset.select):selected.delete(input.dataset.select);lastBulk=null;const all=$('[data-select-all]');if(all){const boxes=[...document.querySelectorAll('[data-select]')];all.checked=boxes.length>0&&boxes.every(box=>box.checked);all.indeterminate=!all.checked&&boxes.some(box=>box.checked);}updateBulkBar();return;}

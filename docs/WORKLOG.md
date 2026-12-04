@@ -69,3 +69,5 @@
 ## Simpler review
 
 - The review panel shows the bank statement and the invoice side by side with one short verdict. Longer reasons and the raw bank memo are under Details.
+
+- The panel is one table with a tick for Name, Invoice no. and Amount. Invoice no. is ticked only when the bank text names that invoice or a payment advice lists it. A similar but unequal name is not ticked.
