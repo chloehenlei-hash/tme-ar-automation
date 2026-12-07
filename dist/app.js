@@ -522,7 +522,7 @@
 
   function renderExports(){
     return `${reviewLocked()?'<div class="actions"><button type="button" class="button secondary small" data-review-csv>Download Review CSV</button></div>':''}
-      ${state.batches.length?`<div class="actions"><button class="button secondary small" data-batch-csv>Download Test Batch Log</button>${state.batches.map(batch=>`<button class="button secondary small" data-copy-batch="${escape(batch.id)}">Copy ${escape(batch.id)} again</button><button class="button secondary small" data-batch="${escape(batch.id)}">Download ${escape(batch.id)} Again</button>`).join('')}</div>`:''}`;
+      ${state.batches.length?`<div class="actions"><button class="button secondary small" data-clear-batches>Clear export history</button><button class="button secondary small" data-batch-csv>Download Test Batch Log</button>${state.batches.map(batch=>`<button class="button secondary small" data-copy-batch="${escape(batch.id)}">Copy ${escape(batch.id)} again</button><button class="button secondary small" data-batch="${escape(batch.id)}">Download ${escape(batch.id)} Again</button>`).join('')}</div>`:''}`;
   }
 
   function openReceipt(key){
@@ -819,7 +819,7 @@
     });
   }
 
-  const savedMethod=()=>{try{return localStorage.getItem('tme-ar-payment-method')??'';}catch{return '';}};
+  const savedMethod=()=>{try{return localStorage.getItem('tme-ar-payment-method')||'BANK:PBB';}catch{return 'BANK:PBB';}};
 
   async function copyRows(rows){
     if(!navigator.clipboard?.writeText)throw new Error('This browser cannot copy here. Use Download XLS instead.');
@@ -1085,6 +1085,10 @@
       }
       if(data.reviewCsv!==undefined){reviewCsv();return;}
       if(data.batchCsv!==undefined){download('TME-Export-Log.csv',C.csv([['BatchId','CreatedAt','TransactionCount','Amount','Status','ImportedAt'],...state.batches.map(batch=>[batch.id,batch.at,batch.keys.length,batch.total/100,'Test',''])]),'text/csv');return;}
+      if(data.clearBatches!==undefined){
+        if(!window.confirm('Clear the export history? Confirmed payments stay confirmed and can be exported again. Only do this if nothing was imported into AutoCount.'))return;
+        exportOpen=false;save({...state,batches:[]});render();notify('Export history cleared. You can export again.');return;
+      }
       if(data.copyBatch){
         const batch=state.batches.find(item=>item.id===data.copyBatch);
         const current=batch.rows.find(row=>row[11])?.[11]??'';

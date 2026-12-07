@@ -81,3 +81,5 @@
 ## Copy for AutoCount
 
 - AutoCount's Import AR Payment reads the clipboard, not a file. The user pasted the whole exported sheet and got "Not valid Doc No for import found", probably because the note column and the two rows above the column names came along. OR Export now copies only the column names and rows, tab separated with dd/MM/yyyy dates, and keeps the XLS as a fallback. The paste itself has not been verified in AutoCount.
+
+- Finance tools can clear the export history so confirmed receipts can be exported again (after a failed paste). The payment method defaults to BANK:PBB, the user's AutoCount code for Public Bank.
