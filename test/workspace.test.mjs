@@ -182,13 +182,14 @@ test('reads unused balances from the AutoCount credit note listing',()=>{
   assert.equal(Inputs.readCreditListing([['CreditNoteNo','DebtorCode','Available']]),null);
 });
 
-test('name and amount agree: the oldest identical invoice is matched',()=>{
-  const data=ledger([['300-A01','EXAMPLE KOPITIAM SDN BHD']],[['TME-26-700003','300-A01','2026-11-20',61200],['TME-26-700001','300-A01','2026-11-02',61200],['TME-26-700002','300-A01','2026-11-09',61200]],[['EXAMPLE KOPITIAM SDN BHD PV-1',61200,'2026-11-21'],['EXAMPLE KOPITIAM SDN BHD PV-2',122400,'2026-11-25']]);
-  const [first,second]=Core.matches(data);
-  assert.equal(first.category,'matched');
-  assert.deepEqual(first.allocations.map(line=>line.key.split('|')[3]),['TME-26-700001']);
-  assert.equal(second.category,'multiple');
-  assert.deepEqual(second.allocations.map(line=>line.key.split('|')[3]),['TME-26-700002','TME-26-700003']);
+test('name and amount agree with several identical invoices: all are listed for review',()=>{
+  const data=ledger([['300-A01','EXAMPLE KOPITIAM SDN BHD']],[['TME-26-700003','300-A01','2026-11-20',61200],['TME-26-700001','300-A01','2026-11-02',61200],['TME-26-700002','300-A01','2026-11-09',61200]],[['EXAMPLE KOPITIAM SDN BHD PV-1',61200,'2026-11-21']]);
+  const [row]=Core.matches(data);
+  assert.equal(row.category,'advice');
+  assert.equal(row.allocations.length,0);
+  assert.equal(row.candidates.length,3);
+  const single=Core.matches(ledger([['300-A01','EXAMPLE KOPITIAM SDN BHD']],[['TME-26-700001','300-A01','2026-11-02',61200]],[['EXAMPLE KOPITIAM SDN BHD',61200]]))[0];
+  assert.equal(single.category,'matched');
   const short=Core.matches(ledger([['300-A01','EXAMPLE KOPITIAM SDN BHD']],[['TME-26-700001','300-A01','2026-11-02',61200]],[['EXAMPLE KOPITIAM SDN BHD',50000]]))[0];
   assert.equal(short.category,'amount-mismatch');
   const unknown=Core.matches(ledger([['300-A01','EXAMPLE KOPITIAM SDN BHD'],['300-B01','OTHER CAFE SDN BHD']],[['TME-26-700001','300-A01','2026-11-02',61200],['TME-26-700002','300-B01','2026-11-03',61200]],[['SOMEONE ELSE',61200]]))[0];

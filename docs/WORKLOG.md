@@ -74,6 +74,6 @@
 
 ## Name and amount rules (user, 7 Dec)
 
-- Name and amount agree: Matched, even without an invoice number. When several open invoices of that amount fit, the oldest is taken (in payment-date order) and can be changed.
+- Name and amount agree with exactly one open invoice: Matched, even without an invoice number. When several of the customer's open invoices share that amount, it goes to Needs Review with all of them listed (the user rejected picking the oldest).
 - Name agrees, amount does not: Needs Review.
 - Name not recognised: every open invoice of that amount is listed with its invoice number and customer, in Needs Review.
