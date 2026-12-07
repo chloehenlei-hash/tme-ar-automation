@@ -140,7 +140,18 @@
     return file;
   }
 
-  const api={readXlsx,makeXls,header};
+  // What AutoCount's Import AR Payment > Paste from Clipboard expects: the column names, then one line per row, tab separated.
+  function clipboardText(paymentRows){
+    const cell=(value,column)=>{
+      if(value===''||value==null)return '';
+      if(column===2||column===19)return String(value).split('-').reverse().join('/');
+      if(column===13||column===14||column===22)return Number(value).toFixed(2);
+      return String(value).replace(/[\t\r\n]+/g,' ');
+    };
+    return [header.slice(1),...paymentRows.map(row=>row.map(cell).slice(1))].map(row=>row.join('\t')).join('\r\n')+'\r\n';
+  }
+
+  const api={readXlsx,makeXls,header,clipboardText};
   root.TMEWorkbook=api;
   if(typeof module!=='undefined')module.exports=api;
 })(globalThis);

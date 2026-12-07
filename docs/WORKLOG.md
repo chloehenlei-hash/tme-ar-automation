@@ -77,3 +77,7 @@
 - Name and amount agree with exactly one open invoice: Matched, even without an invoice number. When several of the customer's open invoices share that amount, it goes to Needs Review with all of them listed (the user rejected picking the oldest).
 - Name agrees, amount does not: Needs Review.
 - Name not recognised: every open invoice of that amount is listed with its invoice number and customer, in Needs Review.
+
+## Copy for AutoCount
+
+- AutoCount's Import AR Payment reads the clipboard, not a file. The user pasted the whole exported sheet and got "Not valid Doc No for import found", probably because the note column and the two rows above the column names came along. OR Export now copies only the column names and rows, tab separated with dd/MM/yyyy dates, and keeps the XLS as a fallback. The paste itself has not been verified in AutoCount.

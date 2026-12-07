@@ -196,3 +196,13 @@ test('name and amount agree with several identical invoices: all are listed for 
   assert.equal(unknown.category,'unmatched');
   assert.deepEqual(unknown.candidates.map(item=>item.code).sort(),['300-A01','300-B01']);
 });
+
+test('copies payment rows in the layout AutoCount pastes',()=>{
+  const rows=[['','<<New>>','2026-12-01','300-A01','AR payment x','','','MYR',1,1,'','BANK','',1058.1,0,1,'','','','','RI','TME-26-089047',247.5],['','','','','','','','','','','','','','','','','','','','','RI','TME-26-089055',810.6]];
+  const lines=Workbook.clipboardText(rows).trimEnd().split('\r\n').map(line=>line.split('\t'));
+  assert.equal(lines[0][0],'DocNo');
+  assert.equal(lines[0].length,22);
+  assert.deepEqual(lines[1].slice(0,3),['<<New>>','01/12/2026','300-A01']);
+  assert.equal(lines[1][12],'1058.10');
+  assert.deepEqual(lines[2].slice(19),['RI','TME-26-089055','810.60']);
+});

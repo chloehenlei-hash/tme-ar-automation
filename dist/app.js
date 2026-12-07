@@ -517,12 +517,12 @@
       <div class="or-export-head"><div><h2 tabindex="-1">Bulk OR Export</h2><p class="export-total">${money(C.sum(ready.map(item=>item.bank.amount)))}</p><span class="muted">${countLabel(ready.length,'receipt')} ready</span></div>
       <button type="button" class="button secondary" data-export-toggle aria-expanded="${exportOpen&&ready.length>0}" ${ready.length?'':'disabled'}>Export Test XLS</button></div>
       ${held.length?`<details class="export-held" ${exportOpen?'open':''}><summary>${countLabel(held.length,'confirmed receipt')} on hold</summary><ul>${held.join('')}</ul></details>`:!ready.length&&!state.batches.length?'<p class="muted export-hint">Confirm receipts to unlock export.</p>':''}
-      ${exportOpen&&ready.length?`<form class="export-form" id="export-form"><label class="field">AutoCount Payment Method<input name="method" maxlength="20" placeholder="Payment method code" required></label><button class="button primary">Download XLS</button></form>`:''}</section>`;
+      ${exportOpen&&ready.length?`<form class="export-form" id="export-form"><label class="field">AutoCount Payment Method<input name="method" maxlength="20" placeholder="Payment method code" required></label><button class="button primary" value="copy">Copy for AutoCount</button><button class="button secondary" value="download">Download XLS</button></form>`:''}</section>`;
   }
 
   function renderExports(){
     return `${reviewLocked()?'<div class="actions"><button type="button" class="button secondary small" data-review-csv>Download Review CSV</button></div>':''}
-      ${state.batches.length?`<div class="actions"><button class="button secondary small" data-batch-csv>Download Test Batch Log</button>${state.batches.map(batch=>`<button class="button secondary small" data-batch="${escape(batch.id)}">Download ${escape(batch.id)} Again</button>`).join('')}</div>`:''}`;
+      ${state.batches.length?`<div class="actions"><button class="button secondary small" data-batch-csv>Download Test Batch Log</button>${state.batches.map(batch=>`<button class="button secondary small" data-copy-batch="${escape(batch.id)}">Copy ${escape(batch.id)} again</button><button class="button secondary small" data-batch="${escape(batch.id)}">Download ${escape(batch.id)} Again</button>`).join('')}</div>`:''}`;
   }
 
   function openReceipt(key){
@@ -819,18 +819,24 @@
     });
   }
 
-  function createBatch(form){
+  async function copyRows(rows){
+    if(!navigator.clipboard?.writeText)throw new Error('This browser cannot copy here. Use Download XLS instead.');
+    await navigator.clipboard.writeText(W.clipboardText(rows));
+  }
+
+  async function createBatch(form,copy){
     const method=form.elements.method.value.trim();
     if(!method || method.length>20 || /[\u0000-\u001f]/.test(method))throw new Error('Enter a valid AutoCount PaymentMethod code.');
     const items=exportable();
     if(!items.length)throw new Error('No eligible approved receipts.');
     const at=stamp(), keys=items.map(item=>item.key), id=`TME-TEST-${at.slice(0,10)}-${state.batches.length+1}`;
     const rows=buildPaymentRows(items,method);
-    const file=W.makeXls(rows);
+    if(copy)await copyRows(rows);
+    const file=copy?null:W.makeXls(rows);
     save({...state,batches:[{id,at,keys,total:C.sum(items.map(item=>item.bank.amount)),rows},...state.batches]});
-    download(`${id}.xls`,file,'application/vnd.ms-excel');
+    if(file)download(`${id}.xls`,file,'application/vnd.ms-excel');
     exportOpen=false;render();
-    notify('Test workbook created and stored in batch history.');
+    notify(copy?`Copied ${countLabel(rows.length,'row')}. In AutoCount open Import AR Payment and click Paste from Clipboard. Check the rows before you click Import.`:'Workbook created and stored in batch history.');
   }
 
   function reviewCsv(){
@@ -1076,6 +1082,7 @@
       }
       if(data.reviewCsv!==undefined){reviewCsv();return;}
       if(data.batchCsv!==undefined){download('TME-Export-Log.csv',C.csv([['BatchId','CreatedAt','TransactionCount','Amount','Status','ImportedAt'],...state.batches.map(batch=>[batch.id,batch.at,batch.keys.length,batch.total/100,'Test',''])]),'text/csv');return;}
+      if(data.copyBatch){const batch=state.batches.find(item=>item.id===data.copyBatch);copyRows(batch.rows).then(()=>notify(`Copied ${batch.id} again. Paste it in AutoCount with Paste from Clipboard.`)).catch(error=>notify(error.message,true));return;}
       if(data.batch){const batch=state.batches.find(item=>item.id===data.batch);download(`${batch.id}.xls`,W.makeXls(batch.rows),'application/vnd.ms-excel');}
     }catch(error){if(active&&$('#receipt-dialog').open)handleReceiptError(error);else notify(error.message,true);}
   });
@@ -1119,7 +1126,7 @@
   document.addEventListener('submit',event=>{
     if(!['receipt-form','export-form'].includes(event.target.id))return;
     event.preventDefault();
-    try{if(event.target.id==='receipt-form')receiptDecision('approved');else createBatch(event.target);}
+    try{if(event.target.id==='receipt-form')receiptDecision('approved');else createBatch(event.target,event.submitter?.value!=='download').catch(error=>notify(error.message,true));}
     catch(error){if(event.target.id==='receipt-form'){const notice=$('#receipt-notice');notice.classList.add('warn');notice.hidden=false;notice.textContent=error.message;}else notify(error.message,true);}
   });
   document.addEventListener('dragover',event=>{
