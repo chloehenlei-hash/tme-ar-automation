@@ -517,7 +517,7 @@
       <div class="or-export-head"><div><h2 tabindex="-1">Bulk OR Export</h2><p class="export-total">${money(C.sum(ready.map(item=>item.bank.amount)))}</p><span class="muted">${countLabel(ready.length,'receipt')} ready</span></div>
       <button type="button" class="button secondary" data-export-toggle aria-expanded="${exportOpen&&ready.length>0}" ${ready.length?'':'disabled'}>Export Test XLS</button></div>
       ${held.length?`<details class="export-held" ${exportOpen?'open':''}><summary>${countLabel(held.length,'confirmed receipt')} on hold</summary><ul>${held.join('')}</ul></details>`:!ready.length&&!state.batches.length?'<p class="muted export-hint">Confirm receipts to unlock export.</p>':''}
-      ${exportOpen&&ready.length?`<form class="export-form" id="export-form"><label class="field">AutoCount Payment Method<input name="method" maxlength="20" placeholder="Payment method code" required></label><button class="button primary" value="copy">Copy for AutoCount</button><button class="button secondary" value="download">Download XLS</button></form>`:''}</section>`;
+      ${exportOpen&&ready.length?`<form class="export-form" id="export-form"><label class="field">AutoCount Payment Method<input name="method" maxlength="20" placeholder="Code from AutoCount" value="${escape(savedMethod())}" required></label><button class="button primary" value="copy">Copy for AutoCount</button><button class="button secondary" value="download">Download XLS</button></form>`:''}</section>`;
   }
 
   function renderExports(){
@@ -819,6 +819,8 @@
     });
   }
 
+  const savedMethod=()=>{try{return localStorage.getItem('tme-ar-payment-method')??'';}catch{return '';}};
+
   async function copyRows(rows){
     if(!navigator.clipboard?.writeText)throw new Error('This browser cannot copy here. Use Download XLS instead.');
     await navigator.clipboard.writeText(W.clipboardText(rows));
@@ -830,6 +832,7 @@
     const items=exportable();
     if(!items.length)throw new Error('No eligible approved receipts.');
     const at=stamp(), keys=items.map(item=>item.key), id=`TME-TEST-${at.slice(0,10)}-${state.batches.length+1}`;
+    try{localStorage.setItem('tme-ar-payment-method',method);}catch{}
     const rows=buildPaymentRows(items,method);
     if(copy)await copyRows(rows);
     const file=copy?null:W.makeXls(rows);
