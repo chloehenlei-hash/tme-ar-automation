@@ -247,7 +247,7 @@
     if(isIgnored(item))return false;
     const review=state.reviews[item.key];
     if(review)return review.status==='approved';
-    return ['matched','multiple','group','deduction','similar-payer'].includes(item.category)&&item.allocations.length>0;
+    return ['matched','multiple','group','deduction','similar-payer','suggested-split'].includes(item.category)&&item.allocations.length>0;
   }
 
   function explain(item){
@@ -648,7 +648,7 @@
     // Wider groups come from whole-period matches, so their first names already agree with the payer.
     const group=['suggested-split','split-options'].includes(active.category);
     const nameOk=!none&&(advised||known.length>0&&!active.similarPayer&&(group||customers.every(code=>known.includes(code))));
-    const customerText=customers.length?`${name(customers[0])}${customers.length>1?` <small>+${countLabel(customers.length-1,"outlet")}</small>`:''}`:`<span class="missing">${none?'—':active.category==='duplicate'?'Not checked':'Not in Debtor List'}</span>`;
+    const customerText=!known.length&&customers.length>1?'<span class="missing">Not in Debtor List</span><small class="block">Same amount on these invoices:</small>':customers.length?`${name(customers[0])}${customers.length>1?` <small>+${countLabel(customers.length-1,"outlet")}</small>`:''}`:`<span class="missing">${none?'—':active.category==='duplicate'?'Not checked':'Not in Debtor List'}</span>`;
 
     const named=listed.filter(item=>bankNames(memo,item.number)).map(item=>item.number);
     const absent=['likely-or','unmatched'].includes(active.category)?[...new Set(active.reason.match(/TME-\d{2}-\d{6}/g)??[])]:[];

@@ -422,8 +422,25 @@
       return count;
     }
     while(accept(results.filter(row=>row.category==='advice'&&row.open).map(row=>[row,choices(row)]))){}
-    for(const row of results.filter(row=>row.amountOnly?.length)) row.candidates=row.amountOnly.filter(unallocated);
+    for(const row of results.filter(row=>row.amountOnly?.length)) row.candidates=row.amountOnly.filter(unallocated).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
     accept(results.filter(row=>row.amountOnly?.length).map(row=>[row,row.candidates.map(item=>[item])]),true);
+    // Name and amount agree but several identical invoices fit: take the oldest still open, in payment-date order.
+    for(const row of results.filter(row=>row.category==='advice'&&row.open&&row.payerCodes.length===1).sort((a,b)=>a.bank.date.localeCompare(b.bank.date))){
+      const open=row.open.filter(unallocated);
+      let count=0, each=0, same=[];
+      for(let k=1;k<=6&&!count;k++){
+        const part=row.bank.amount/k, fits=open.filter(item=>item.outstanding===part);
+        if(Number.isInteger(part)&&fits.length>=k){count=k;each=part;same=fits;}
+      }
+      if(!count)continue;
+      const items=same.sort((a,b)=>(a.date||'').localeCompare(b.date||'')||a.number.localeCompare(b.number)).slice(0,count);
+      for(const item of items)reserved.add(invoiceKey(item));
+      row.category=count===1?'matched':'multiple';
+      row.reason=`Name and amount agree. ${same.length} open invoices are ${rm(each)} each, so the oldest ${count===1?'one was':`${count} were`} taken. Change it if the payer paid a different one.`;
+      row.allocations=items.map(item=>allocation(item,item.outstanding));
+      row.candidates=items;
+      row.compared=row.bank.amount;
+    }
     for(const row of results.filter(row=>row.category==='advice'&&row.open)){
       const sets=choices(row);
       const candidates=[...new Set(sets.flat())];

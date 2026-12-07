@@ -71,3 +71,9 @@
 - The review panel shows the bank statement and the invoice side by side with one short verdict. Longer reasons and the raw bank memo are under Details.
 
 - The panel is one table with a tick for Name, Invoice no. and Amount. Invoice no. is ticked only when the bank text names that invoice or a payment advice lists it. A similar but unequal name is not ticked.
+
+## Name and amount rules (user, 7 Dec)
+
+- Name and amount agree: Matched, even without an invoice number. When several open invoices of that amount fit, the oldest is taken (in payment-date order) and can be changed.
+- Name agrees, amount does not: Needs Review.
+- Name not recognised: every open invoice of that amount is listed with its invoice number and customer, in Needs Review.
