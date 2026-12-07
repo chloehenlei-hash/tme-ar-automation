@@ -1085,7 +1085,17 @@
       }
       if(data.reviewCsv!==undefined){reviewCsv();return;}
       if(data.batchCsv!==undefined){download('TME-Export-Log.csv',C.csv([['BatchId','CreatedAt','TransactionCount','Amount','Status','ImportedAt'],...state.batches.map(batch=>[batch.id,batch.at,batch.keys.length,batch.total/100,'Test',''])]),'text/csv');return;}
-      if(data.copyBatch){const batch=state.batches.find(item=>item.id===data.copyBatch);copyRows(batch.rows).then(()=>notify(`Copied ${batch.id} again. Paste it in AutoCount with Paste from Clipboard.`)).catch(error=>notify(error.message,true));return;}
+      if(data.copyBatch){
+        const batch=state.batches.find(item=>item.id===data.copyBatch);
+        const current=batch.rows.find(row=>row[11])?.[11]??'';
+        const entered=window.prompt('AutoCount Payment Method code for these rows',savedMethod()||current);
+        if(entered===null)return;
+        const method=entered.trim();
+        if(!method||method.length>20||/[\u0000-\u001f]/.test(method))throw new Error('Enter a valid AutoCount PaymentMethod code.');
+        try{localStorage.setItem('tme-ar-payment-method',method);}catch{}
+        const rows=batch.rows.map(row=>row[11]?Object.assign([...row],{11:method}):row);
+        if(method!==current)save({...state,batches:state.batches.map(item=>item===batch?{...item,rows}:item)});
+        copyRows(rows).then(()=>notify(`Copied ${batch.id} again. Paste it in AutoCount with Paste from Clipboard.`)).catch(error=>notify(error.message,true));return;}
       if(data.batch){const batch=state.batches.find(item=>item.id===data.batch);download(`${batch.id}.xls`,W.makeXls(batch.rows),'application/vnd.ms-excel');}
     }catch(error){if(active&&$('#receipt-dialog').open)handleReceiptError(error);else notify(error.message,true);}
   });
